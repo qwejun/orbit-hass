@@ -396,8 +396,8 @@ class DialPagerView @JvmOverloads constructor(
             if (fade <= 0f) continue
             val major = i % 5 == 0
             val a = Math.toRadians(deg.toDouble())
-            val r1 = dm(if (major) 350f else 360f)
-            val r2 = dm(370f)
+            val r1 = dm(if (major) 358f else 370f)
+            val r2 = dm(380f)
             val c = cos(a).toFloat()
             val s = sin(a).toFloat()
             stroke.strokeWidth = dm(if (major) 2f else 1f)
@@ -408,18 +408,18 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawArc(canvas: Canvas) {
-        // 游标骑在刻度环外沿（r=370），再外就被实体边框遮住了
-        val r = dm(370f)
+        // 游标骑在刻度环外沿（r=380）：实拍测得可视圆边缘约 r=389，光晕外沿 384.5 不压边
+        val r = dm(380f)
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
         val centerAngle = arcCenterAngle()
         val start = centerAngle - 33f
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.shader = null
-        stroke.strokeWidth = dm(10f)
+        stroke.strokeWidth = dm(9f)
         stroke.color = 0x333BA7FF
         canvas.drawArc(rect, start, 66f, false, stroke)
-        stroke.strokeWidth = dm(3.6f)
+        stroke.strokeWidth = dm(3.4f)
         stroke.shader = LinearGradient(cx - r, cy, cx + r, cy, C.ACCENT, C.ACCENT2, Shader.TileMode.CLAMP)
         canvas.drawArc(rect, start, 66f, false, stroke)
         stroke.shader = null
@@ -1053,9 +1053,9 @@ class DialPagerView @JvmOverloads constructor(
     private fun drawArrows(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
         val r = dm(15.2f)
         val k = dm(14.4f) / 24f
-        // 箭头与底部页点同处控制环 r=328，让外圈刻度+游标成为独立的一层
+        // 箭头与底部页点同处控制环 r=334，让外圈刻度+游标成为独立的一层
         for (i in 0..1) {
-            val ax = if (i == 0) cx - dm(328f) else cx + dm(328f)
+            val ax = if (i == 0) cx - dm(334f) else cx + dm(334f)
             fill.shader = null
             fill.style = Paint.Style.FILL
             fill.color = 0x0DFFFFFF
@@ -1088,7 +1088,7 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        val y = cy + dm(328f)
+        val y = cy + dm(334f)
         val h = dm(7.2f)
         val onW = dm(21.6f)
         val gap = dm(8f)
