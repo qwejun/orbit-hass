@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Orbit" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#070A0E</item>
+        <item name="android:colorBackground">#070A0E</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorAccent">#3BA7FF</item>
+        <item name="colorPrimary">#3BA7FF</item>
+        <item name="colorPrimaryDark">#070A0E</item>
+    </style>
+</resources>

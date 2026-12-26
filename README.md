@@ -1,0 +1,125 @@
+# Orbit · Home Assistant 圆屏中控
+
+独立 Android 应用（与 MIRA 无关），包名 `com.orbit.hass`，面向 800×800 圆形触摸屏。
+原生自绘 5 页界面：概览 / 灯光 / 空调 / 媒体 / 环境。直连 Home Assistant REST + WebSocket，不嵌 WebView，不依赖 HACS/Marketplace。
+
+## 目录
+
+```
+orbit-hass-android/
+├─ app/src/main/java/com/orbit/hass/
+│  ├─ OrbitApp.kt                Application，持有全局 HassRepository
+│  ├─ MainActivity.kt            全屏沉浸、圆屏视图、设置浮层、返回键处理
+│  ├─ data/
+│  │  ├─ HassState.kt            实体状态模型（state/attributes 取值）
+│  │  ├─ HassClient.kt           REST：/api/states、/api/services、/api/config
+│  │  ├─ HassRepository.kt       WebSocket 长连接、自动重连、服务调用、状态流
+│  │  └─ EntityBindings.kt       5 页实体槽位 + 首次连接自动匹配
+│  ├─ settings/SettingsStore.kt  地址/令牌/绑定持久化，令牌 AndroidKeyStore AES-GCM 加密，insecureTls 标记
+│  ├─ web/
+│  │  ├─ WebConfigServer.kt      设置页打开期间启动的局域网配置 HTTP 服务（8765-8785，4 位配对码）
+│  │  └─ QrCode.kt               纯 Kotlin 二维码编码器（byte 模式 / EC M / V1-10），与 qrcode 库逐矩阵校验一致
+│  └─ ui/
+│     ├─ DialPagerView.kt        圆屏自绘：刻度、弧、中心 Hub、4 节点、场景胶囊、箭头、页点、手势
+│     ├─ SettingsOverlay.kt      设置页：连接配置、HTTP/HTTPS 探测测试、实体选择器、二维码/网页配置卡片
+│     └─ QrCodeView.kt           绘制扫码二维码
+├─ app/src/main/assets/webconfig.html  电脑/手机网页配置页（深色、响应式、原生 JS，无外部依赖）
+├─ app/src/main/res/             vector 图标（灯/空调/窗帘/音箱/模式/场景）、主题、图标
+├─ .signing/                     发布签名（orbit-release.jks + orbit-release.properties）
+├─ local.properties              sdk.dir=E:/mira-build/sdk
+└─ release-output/
+   ├─ Orbit-1.0.0.apk
+   └─ Orbit-1.1.0.apk
+```
+
+## 5 页与操作
+
+| 页 | 圆屏内容 | 点击动作 |
+|---|---|---|
+| 0 概览 | 房间、时钟日期、室温湿度；主灯 / 空调 / 窗帘 / 音箱 4 节点；3 个场景胶囊 | 主灯开关、进空调页、窗帘开合、音箱播放暂停、场景 scene.turn_on |
+| 1 灯光 | 开灯数量、平均亮度；4 路灯光 | 点按开关；**长按**按 25/50/75/100% 循环亮度；底部全部打开/全部关闭 |
+| 2 空调 | 目标温度、室温湿度；制冷/制热/除湿/送风 | 切模式；底部 －/开机·关机/＋ 调温（climate.set_temperature） |
+| 3 媒体 | 歌名、歌手、进度、状态；上一首/播放暂停/音量/下一首 | media_player 对应服务 |
+| 4 环境 | 温度大字、更新时间与空气质量；湿度 / PM2.5 / CO₂ / 光照 | 只读 |
+
+通用手势：
+- 左右滑动圆屏或点两侧箭头翻页，点底部页点直达，顶部弧段随页面旋转
+- 点顶部状态条或**长按中心圆环**打开设置
+- 返回键：先关设置 → 再回概览页
+- 概览页空调节点点一下跳到空调页
+- 未绑定节点点一下直接进设置
+
+## 首次配置
+
+安装 `release-output/Orbit-1.2.2.apk`（Android 5.1+，签名指纹 SHA-256 `2d83ccc6…28088`）。
+
+### 方式 A：扫码 / 网页配置
+
+1. 首次启动直接进入扫码页：标题 `Orbit`、二维码、配对码（4 位）、地址 `http://<设备IP>:8765`、底部「跳过」
+2. 手机扫码 → 自动带入配对码 → 填写/确认：
+   - **HA 地址**：`http://192.168.6.103:8123`、`https://ha.example.com` 或裸 `192.168.6.103:8123`（自动探测 http/https）
+   - **长期访问令牌**：HA 网页 → 左下角头像 → 安全 → 长期访问令牌 → 创建 → 复制粘贴
+   - **房间名称**，以及各页实体绑定下拉（点「测试并读取实体」后可选）
+3. 点「连接」→ 显示版本与实体数量
+4. 点「保存」→ 设备立即保存、重连 HA，并自动从扫码页跳到配置页（房间名、实体绑定）
+5. 点「跳过」→ 关闭扫码页进入主界面（未配置状态），点顶部状态条或长按圆环中心可再次打开
+
+说明：
+- 配对码每次打开设置页重新生成；网页保存接口必须带正确配对码
+- 配对码填了之后，令牌可留空 = 沿用设备上已保存的令牌（手机扫码重新调绑定不用再贴令牌）
+- 网页地址直接访问 `/api/info` 不返回令牌本身，只返回是否已保存、地址、绑定和 TLS 标记
+
+连接成功后自动拉取 `/api/states`，按域自动绑定：灯 4 路、空调、窗帘、音箱、场景 3 个、温度/湿度/PM2.5/CO₂/光照 传感器；绑定不对的在配置页逐行点选修改。
+
+### 配置页
+
+- 已配置设备打开设置直接进配置页：实时连接状态、房间名称、实体绑定、「重新配置」「保存」。
+- 「重新配置」回到扫码页（二维码 + 配对码 + 跳过），改完保存回主界面。
+- 已配置后再次扫码，令牌可留空沿用设备上已保存的令牌（只改绑定）。
+
+## HTTP / HTTPS 支持
+
+- `http://host:port` ↔ `ws://host:port/api/websocket`（已开启 `usesCleartextTraffic`，明文 HTTP 可用）
+- `https://host:port` ↔ `wss://host:port/api/websocket`
+- 仓库地址不带协议时自动探测：先 http 后 https；端口为 443/8443/9443 时先 https
+- HTTPS 证书：正常情况走系统信任链；遇到自签名 / 私有 CA 证书时，测试（probe）自动以宽松 TLS 客户端重试一次并标记 `insecureTls`，保存后 REST + WSS 都沿用该标记；设备端直接保存时若首连报证书错误也会自动记住并重试
+- 设置的地址统一规范化为带协议形式保存（`HassClient.normalizeBase`）
+
+## 连接与容错
+
+- 连接顺序：`GET /api/states` 拉全量 → `ws://host:8123/api/websocket` → `auth` → `subscribe_events(state_changed)`
+- 令牌无效（401 / auth_invalid）：顶部显示「令牌无效」，停止重连，避免触发 HA `ip_ban`
+- 断线：1s→2s→4s→8s→16s→30s 指数退避重连，OkHttp 20s ping 保活
+- 所有写操作走 `POST /api/services/<domain>/<service>`，失败弹出 HA 返回的 message
+- 屏幕常亮（FLAG_KEEP_SCREEN_ON），隐藏系统栏，竖屏锁定
+
+## 构建
+
+```powershell
+# 目录：C:\Users\wbj\WorkBuddy\2026-12-16-10-10-16\orbit-hass-android
+E:\mira-build\gradle-8.2\bin\gradle.bat :app:assembleRelease --offline
+# 产物：app\build\outputs\apk\release\app-release.apk
+# 导出副本：release-output\Orbit-1.0.0.apk
+```
+
+- Gradle 8.2 / AGP 8.2.0 / Kotlin 1.9.20 / compileSdk 34 / minSdk 22 / targetSdk 34 / Java 17
+- 依赖：appcompat 1.6.1、core-ktx 1.12.0、lifecycle-runtime-ktx 2.7.0、okhttp 4.12.0、gson 2.10.1、coroutines 1.7.3（均为本地缓存版本，offline 可编）
+- 正式签名固定用 `.signing/orbit-release.jks`（alias `orbit`），以后升级必须用同一份，递增 `versionCode`
+
+## 验证
+
+```powershell
+adb install -r release-output\Orbit-1.0.0.apk
+adb shell monkey -p com.orbit.hass 1
+adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
+```
+
+预期：启动直接进入圆屏概览页（顶部「未配置」灰色状态条），0.5s 后弹出 Orbit 设置；保存正确地址+令牌后顶部变「客厅 · 已连接」绿色，节点随 HA 实体状态点亮/熄灭，HA 里操作实体时圆屏 1 秒内同步。
+
+
+
+## 1.2.2 首屏
+
+- 去掉手动填写表单和「关闭」按钮；打开直接显示 `Orbit` 名字 + 二维码 + 配对码 + 地址 + 「跳过」。
+- 「跳过」关闭设置浮层，进入 5 页圆屏主界面（未配置时各节点显示未绑定，顶部灰色状态条）。
+- 手机网页窄屏不再溢出：配对码/地址用 grid 分栏，输入框 `min-width: 0`，配对码大字号样式只作用于 `#code`。
