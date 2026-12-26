@@ -379,35 +379,47 @@ class DialPagerView @JvmOverloads constructor(
         fill.shader = null
     }
 
+    private fun arcCenterAngle(): Float = -90f + offset * (360f / PAGES)
+
     private fun drawTicks(canvas: Canvas) {
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
+        val arcC = arcCenterAngle()
         for (i in 0 until 60) {
-            val a = Math.toRadians((i * 6 - 90).toDouble())
+            val deg = i * 6f - 90f
+            // 弧线游标扫过的扇区不画刻度，免得两套图形叠在一起
+            var d = (deg - arcC) % 360f
+            if (d > 180f) d -= 360f
+            if (d < -180f) d += 360f
+            val fade = ((abs(d) - 33f) / 12f).coerceIn(0f, 1f)
+            if (fade <= 0f) continue
             val major = i % 5 == 0
-            val r1 = dm(if (major) 344f else 356f)
-            val r2 = dm(366f)
+            val a = Math.toRadians(deg.toDouble())
+            val r1 = dm(if (major) 340f else 352f)
+            val r2 = dm(362f)
             val c = cos(a).toFloat()
             val s = sin(a).toFloat()
             stroke.strokeWidth = dm(if (major) 2f else 1f)
-            stroke.color = if (major) 0x29FFFFFF else 0x12FFFFFF
+            val baseAlpha = if (major) 0x29 else 0x12
+            stroke.color = ((baseAlpha * fade).toInt().coerceIn(0, 255) shl 24) or 0xFFFFFF
             canvas.drawLine(cx + r1 * c, cy + r1 * s, cx + r2 * c, cy + r2 * s, stroke)
         }
     }
 
     private fun drawArc(canvas: Canvas) {
-        val r = dm(372f)
+        // 游标骑在刻度环外沿（r=362），与刻度同一套圆，不再单独浮在外面
+        val r = dm(362f)
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-        val centerAngle = -90f + offset * (360f / PAGES)
+        val centerAngle = arcCenterAngle()
         val start = centerAngle - 33f
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.shader = null
-        stroke.strokeWidth = dm(9f)
+        stroke.strokeWidth = dm(10f)
         stroke.color = 0x333BA7FF
         canvas.drawArc(rect, start, 66f, false, stroke)
-        stroke.strokeWidth = dm(3.4f)
+        stroke.strokeWidth = dm(3.6f)
         stroke.shader = LinearGradient(cx - r, cy, cx + r, cy, C.ACCENT, C.ACCENT2, Shader.TileMode.CLAMP)
         canvas.drawArc(rect, start, 66f, false, stroke)
         stroke.shader = null
@@ -1041,8 +1053,9 @@ class DialPagerView @JvmOverloads constructor(
     private fun drawArrows(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
         val r = dm(15.2f)
         val k = dm(14.4f) / 24f
+        // 箭头与底部页点同处控制环 r=322，让外圈刻度+游标成为独立的一层
         for (i in 0..1) {
-            val ax = if (i == 0) cx - dm(351.2f) else cx + dm(351.2f)
+            val ax = if (i == 0) cx - dm(322f) else cx + dm(322f)
             fill.shader = null
             fill.style = Paint.Style.FILL
             fill.color = 0x0DFFFFFF
@@ -1075,7 +1088,7 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        val y = cy + dm(359.2f)
+        val y = cy + dm(322f)
         val h = dm(7.2f)
         val onW = dm(21.6f)
         val gap = dm(8f)
