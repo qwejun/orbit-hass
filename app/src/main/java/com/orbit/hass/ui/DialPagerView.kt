@@ -396,8 +396,8 @@ class DialPagerView @JvmOverloads constructor(
             if (fade <= 0f) continue
             val major = i % 5 == 0
             val a = Math.toRadians(deg.toDouble())
-            val r1 = dm(if (major) 356f else 368f)
-            val r2 = dm(378f)
+            val r1 = dm(if (major) 350f else 360f)
+            val r2 = dm(370f)
             val c = cos(a).toFloat()
             val s = sin(a).toFloat()
             stroke.strokeWidth = dm(if (major) 2f else 1f)
@@ -408,8 +408,8 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawArc(canvas: Canvas) {
-        // 游标骑在刻度环外沿（r=378），与刻度同一套圆，贴近屏幕外缘
-        val r = dm(378f)
+        // 游标骑在刻度环外沿（r=370），再外就被实体边框遮住了
+        val r = dm(370f)
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
         val centerAngle = arcCenterAngle()
         val start = centerAngle - 33f
@@ -1053,9 +1053,9 @@ class DialPagerView @JvmOverloads constructor(
     private fun drawArrows(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
         val r = dm(15.2f)
         val k = dm(14.4f) / 24f
-        // 箭头与底部页点同处控制环 r=334，让外圈刻度+游标成为独立的一层
+        // 箭头与底部页点同处控制环 r=328，让外圈刻度+游标成为独立的一层
         for (i in 0..1) {
-            val ax = if (i == 0) cx - dm(334f) else cx + dm(334f)
+            val ax = if (i == 0) cx - dm(328f) else cx + dm(328f)
             fill.shader = null
             fill.style = Paint.Style.FILL
             fill.color = 0x0DFFFFFF
@@ -1088,7 +1088,7 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        val y = cy + dm(334f)
+        val y = cy + dm(328f)
         val h = dm(7.2f)
         val onW = dm(21.6f)
         val gap = dm(8f)
