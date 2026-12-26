@@ -140,7 +140,8 @@ class DialPagerView @JvmOverloads constructor(
     private val path = Path()
 
     init {
-        setLayerType(LAYER_TYPE_HARDWARE, null)
+        // 不用硬件层缓存：这台设备（Android 5.1）上硬件层 + saveLayerAlpha 翻页会留下上一帧残影。
+        setLayerType(LAYER_TYPE_NONE, null)
         isClickable = true
     }
 
@@ -159,7 +160,11 @@ class DialPagerView @JvmOverloads constructor(
         if (diff > PAGES / 2f) to -= PAGES
         if (diff < -PAGES / 2f) to += PAGES
         page = t
-        animator?.cancel()
+        // 先摘掉旧动画再 cancel：旧动画的 onAnimationEnd 里看到 animator !== animation 就不会把
+        // offset 直接跳到终点，否则快速连续切换时会先闪一下目标页再弹回中间位置（残留上一屏）。
+        val old = animator
+        animator = null
+        old?.cancel()
         if (!animate) {
             offset = t.toFloat()
             hits = emptyList()
@@ -343,8 +348,10 @@ class DialPagerView @JvmOverloads constructor(
             canvas.restore()
         }
 
-        drawOverlays(canvas, states, b, collecting, newHits)
-        if (collecting) hits = newHits else if (animating) hits = emptyList()
+        // 翻页动画进行中箭头/页点/顶部胶囊照常可点，快速连点不会被吞掉。
+        val clickable = collecting || animating
+        drawOverlays(canvas, states, b, clickable, newHits)
+        if (clickable) hits = newHits else hits = emptyList()
     }
 
     private fun drawBackground(canvas: Canvas, w: Float, h: Float) {

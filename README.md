@@ -123,3 +123,9 @@ adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
 - 去掉手动填写表单和「关闭」按钮；打开直接显示 `Orbit` 名字 + 二维码 + 配对码 + 地址 + 「跳过」。
 - 「跳过」关闭设置浮层，进入 5 页圆屏主界面（未配置时各节点显示未绑定，顶部灰色状态条）。
 - 手机网页窄屏不再溢出：配对码/地址用 grid 分栏，输入框 `min-width: 0`，配对码大字号样式只作用于 `#code`。
+
+## 1.2.3 切换修复
+
+- `setPage()` 先摘掉旧 Animator 再 cancel，旧动画 `onAnimationEnd` 不再把 offset 直接跳到终点；快速来回翻页不再闪回上一屏。
+- 翻页动画期间箭头 / 页点 / 顶部胶囊照常响应点击（之前动画中 `hits` 被清空，快速连点会丢）。
+- 圆屏视图去掉 `LAYER_TYPE_HARDWARE`（改为默认），避免 Android 5.1 上硬件层 + `saveLayerAlpha` 留下上一帧残影。
