@@ -323,7 +323,6 @@ class DialPagerView @JvmOverloads constructor(
 
         drawBackground(canvas, w, h)
         drawTicks(canvas)
-        drawArc(canvas)
 
         val states = repo.states.value
         val b = repo.bindings.value
@@ -379,21 +378,12 @@ class DialPagerView @JvmOverloads constructor(
         fill.shader = null
     }
 
-    private fun arcCenterAngle(): Float = -90f + offset * (360f / PAGES)
-
     private fun drawTicks(canvas: Canvas) {
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
-        val arcC = arcCenterAngle()
         for (i in 0 until 60) {
             val deg = i * 6f - 90f
-            // 弧线游标扫过的扇区不画刻度，免得两套图形叠在一起
-            var d = (deg - arcC) % 360f
-            if (d > 180f) d -= 360f
-            if (d < -180f) d += 360f
-            val fade = ((abs(d) - 33f) / 12f).coerceIn(0f, 1f)
-            if (fade <= 0f) continue
             val major = i % 5 == 0
             val a = Math.toRadians(deg.toDouble())
             val r1 = dm(if (major) 358f else 370f)
@@ -401,28 +391,9 @@ class DialPagerView @JvmOverloads constructor(
             val c = cos(a).toFloat()
             val s = sin(a).toFloat()
             stroke.strokeWidth = dm(if (major) 2f else 1f)
-            val baseAlpha = if (major) 0x29 else 0x12
-            stroke.color = ((baseAlpha * fade).toInt().coerceIn(0, 255) shl 24) or 0xFFFFFF
+            stroke.color = if (major) 0x29FFFFFF else 0x12FFFFFF
             canvas.drawLine(cx + r1 * c, cy + r1 * s, cx + r2 * c, cy + r2 * s, stroke)
         }
-    }
-
-    private fun drawArc(canvas: Canvas) {
-        // 游标骑在刻度环外沿（r=380）：实拍测得可视圆边缘约 r=389，光晕外沿 384.5 不压边
-        val r = dm(380f)
-        val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-        val centerAngle = arcCenterAngle()
-        val start = centerAngle - 33f
-        stroke.style = Paint.Style.STROKE
-        stroke.strokeCap = Paint.Cap.ROUND
-        stroke.shader = null
-        stroke.strokeWidth = dm(9f)
-        stroke.color = 0x333BA7FF
-        canvas.drawArc(rect, start, 66f, false, stroke)
-        stroke.strokeWidth = dm(3.4f)
-        stroke.shader = LinearGradient(cx - r, cy, cx + r, cy, C.ACCENT, C.ACCENT2, Shader.TileMode.CLAMP)
-        canvas.drawArc(rect, start, 66f, false, stroke)
-        stroke.shader = null
     }
 
     private fun drawPage(
