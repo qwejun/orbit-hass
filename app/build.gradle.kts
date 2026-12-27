@@ -29,8 +29,8 @@ android {
         applicationId = "com.orbit.hass"
         minSdk = 22
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.3.5"
+        versionCode = 29
+        versionName = "1.7.0"
     }
 
     buildTypes {
@@ -39,7 +39,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = if (signingPropsFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            signingConfig = if (signingPropsFile.exists()) signingConfigs.getByName("release") else null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
