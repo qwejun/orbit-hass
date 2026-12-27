@@ -117,6 +117,9 @@ class DialPagerView @JvmOverloads constructor(
     private var lightsT = 0f
     private var lightsAnim: ValueAnimator? = null
 
+    // 温控页：当前选中的空调/水暖毯在 climateItems() 里的下标
+    private var climateIndex = 0
+
     private var hits: List<Hit> = emptyList()
     private var downX = 0f
     private var downY = 0f
@@ -654,7 +657,6 @@ class DialPagerView @JvmOverloads constructor(
     ) {
         val lights = lightsOf(b, states)
         val mainLight = lights[0]
-        val climate = b.climate?.let { states[it] }
         val cover = b.cover?.let { states[it] }
         val media = b.mediaPlayer?.let { states[it] }
 
@@ -688,18 +690,37 @@ class DialPagerView @JvmOverloads constructor(
             collect = collect, out = out
         )
 
-        // climate: tapping jumps to the climate page
-        val acMode = climate?.state ?: "off"
-        val acOn = climate != null && acMode != "off"
-        val acStatus = when {
-            climate == null -> "未绑定"
-            acMode == "off" -> "已关"
-            else -> "${modeName(acMode)} ${targetTempText(climate)}"
+        // thermostats: aggregate all bound ACs + blankets; tapping jumps to the climate page
+        val thermoIds = b.climateIds()
+        val thermoStates = thermoIds.mapNotNull { states[it] }
+        val hasAc = thermoIds.any { !EntityBindings.isBlanket(states[it]) }
+        val hasBlanket = thermoIds.any { EntityBindings.isBlanket(states[it]) }
+        val thermoTitle = if (hasAc && hasBlanket) "温控" else if (hasBlanket && !hasAc) "水暖毯" else "空调"
+        val running = thermoStates.filter { it.state != "off" && it.state != "unavailable" && it.state != "unknown" }
+        val thermoOn = running.isNotEmpty()
+        val thermoStatus = when {
+            thermoIds.isEmpty() -> "未绑定"
+            thermoIds.size == 1 -> {
+                val only = states[thermoIds[0]]
+                when {
+                    only == null || only.state == "unavailable" -> "离线"
+                    only.state == "off" -> "已关"
+                    EntityBindings.isBlanket(only) -> "加热 ${targetTempText(only)}"
+                    else -> "${modeName(only.state)} ${targetTempText(only)}"
+                }
+            }
+            running.isEmpty() -> "全部已关"
+            else -> "${running.size}/${thermoIds.size} 运行"
+        }
+        val thermoColor = when {
+            !thermoOn -> 0xFF5CC8FF.toInt()
+            running.any { !EntityBindings.isBlanket(it) } -> 0xFF5CC8FF.toInt()
+            else -> modeColor("heat")
         }
         drawNode(
-            canvas, "n1", xR, yT, if (acOn) modeColor(acMode) else 0xFF5CC8FF.toInt(), "空调", acStatus, acOn,
+            canvas, "n1", xR, yT, thermoColor, thermoTitle, thermoStatus, thermoOn,
             R.drawable.ic_ac,
-            action = { if (climate != null) setPage(2) else listener?.onOpenSettings() },
+            action = { if (thermoIds.isNotEmpty()) setPage(2) else listener?.onOpenSettings() },
             collect = collect, out = out
         )
 
@@ -970,18 +991,69 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        val climate = b.climate?.let { states[it] }
+        val items = climateItems(b, states)
+        if (items.isNotEmpty()) climateIndex = climateIndex.coerceIn(0, items.size - 1) else climateIndex = 0
+        val item = items.getOrNull(climateIndex)
+        val climate = item?.id?.let { states[it] }
+        val blanket = item != null && (climate?.let { EntityBindings.isBlanket(it) } ?: item.blanket)
         val mode = climate?.state ?: "off"
+        val offline = item != null && (climate == null || climate.state == "unavailable" || climate.state == "unknown")
         val target = climate?.attrNumber("temperature")
+        val kindName = if (blanket) "水暖毯" else "空调"
 
         drawHubBase(canvas)
-        setText(dm(14f), C.TEXT2, 0.15f)
-        val title = "空调" + (climate?.friendlyName?.let { " · $it" } ?: "")
-        drawCentered(canvas, title, cx, cy - dm(66f), dm(250f))
 
-        if (climate == null || target == null) {
-            setText(dm(50f), if (climate == null) C.TEXT3 else C.TEXT, 0f, 3)
-            drawCentered(canvas, if (climate == null) "未绑定" else "--", cx, cy + dm(6f), dm(250f))
+        // 顶部设备切换条：‹ 空调 1/3 ›（多台时才显示）
+        if (items.size > 1) {
+            val kindOf = { x: ClimateItem -> states[x.id]?.let { EntityBindings.isBlanket(it) } ?: x.blanket }
+            val total = items.count { kindOf(it) == blanket }
+            val rank = items.take(climateIndex + 1).count { kindOf(it) == blanket }
+            val swY = cy - dm(103f)
+            val ar = dm(15f)
+            for (dir in intArrayOf(-1, 1)) {
+                val bx = cx + dir * dm(86f)
+                val key = if (dir < 0) "cprev" else "cnext"
+                val down = pressedKey == key
+                fill.shader = null
+                fill.style = Paint.Style.FILL
+                fill.color = if (down) 0x22FFFFFF else 0x10FFFFFF
+                canvas.drawCircle(bx, swY, ar, fill)
+                stroke.shader = null
+                stroke.style = Paint.Style.STROKE
+                stroke.color = 0x1FFFFFFF
+                stroke.strokeWidth = dm(1f)
+                canvas.drawCircle(bx, swY, ar, stroke)
+                val ic = icon(if (dir < 0) R.drawable.ic_chevron_left else R.drawable.ic_chevron_right)
+                if (ic != null) {
+                    DrawableCompat.setTint(ic, 0xFFB9C6D4.toInt())
+                    val s = dm(15f)
+                    ic.setBounds((bx - s / 2f).roundToInt(), (swY - s / 2f).roundToInt(), (bx + s / 2f).roundToInt(), (swY + s / 2f).roundToInt())
+                    ic.draw(canvas)
+                }
+                if (collect) {
+                    out.add(Hit(key, bx, swY, ar + dm(12f), ar + dm(12f)) { stepClimate(dir) })
+                }
+            }
+            setText(dm(12.8f), C.TEXT2, 0.08f)
+            textPaint.textAlign = Paint.Align.CENTER
+            val fm = textPaint.fontMetrics
+            canvas.drawText("$kindName $rank/$total", cx, swY - (fm.ascent + fm.descent) / 2f, textPaint)
+        }
+
+        // 标题：类型 · 设备名（过长省略）
+        setText(dm(14f), C.TEXT2, 0.15f)
+        val title = if (item == null) "温控 · 未绑定" else "$kindName · ${climate?.friendlyName ?: item.id}"
+        drawEllipsizedCentered(canvas, title, cy - dm(66f), dm(250f))
+
+        if (item == null) {
+            setText(dm(40f), C.TEXT3, 0f, 2)
+            drawCentered(canvas, "未绑定", cx, cy + dm(8f), dm(250f))
+        } else if (offline) {
+            setText(dm(46f), C.TEXT3, 0f, 2)
+            drawCentered(canvas, if (climate == null) "不可用" else "离线", cx, cy + dm(8f), dm(250f))
+        } else if (target == null) {
+            setText(dm(50f), C.TEXT, 0f, 3)
+            drawCentered(canvas, "--", cx, cy + dm(6f), dm(250f))
         } else {
             val num = fmtTemp(target)
             val unit = "°C"
@@ -1001,37 +1073,98 @@ class DialPagerView @JvmOverloads constructor(
         }
 
         drawDivider(canvas, cy + dm(40f))
-        val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: tempText(states, b)
-        drawEnvRow(canvas, "室温 $cur", "湿度 ${humidityText(states, b)}", cy + dm(64f))
-
-        val modes = arrayOf(
-            "cool" to "制冷",
-            "heat" to "制热",
-            "dry" to "除湿",
-            "fan_only" to "送风"
-        )
-        val icons = intArrayOf(R.drawable.ic_ac, R.drawable.ic_heat, R.drawable.ic_dry, R.drawable.ic_fan)
-        val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
-        val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
-        for (i in 0 until 4) {
-            val m = modes[i].first
-            val nm = modes[i].second
-            val active = climate != null && mode == m
-            drawNode(
-                canvas, "n$i", xs[i], ys[i], modeColor(m), nm,
-                if (active) "运行中" else "未运行", active, icons[i],
-                action = { if (climate != null) setMode(m) else listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
+        if (item == null) {
+            drawEnvRow(canvas, "房间温控", "未绑定", cy + dm(64f))
+        } else if (blanket) {
+            if (offline) {
+                drawEnvRow(canvas, "当前 --", "预设 --", cy + dm(64f))
+            } else {
+                val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: "--"
+                val preset = climate?.attrString("preset_mode")?.takeIf { it.isNotBlank() } ?: "—"
+                drawEnvRow(canvas, "当前 $cur", "预设 $preset", cy + dm(64f))
+            }
+        } else {
+            val cur = if (offline) "--" else (climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: tempText(states, b))
+            val hum = if (offline) "--" else (climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b))
+            drawEnvRow(canvas, "室温 $cur", "湿度 $hum", cy + dm(64f))
         }
 
-        val off = climate == null || mode == "off"
+        val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
+        val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
+        if (blanket) {
+            // 水暖毯：只有 加热/关 + 预设（普通/除螨）
+            val presets = climate?.attrList("preset_modes").orEmpty()
+            val p0 = presets.getOrNull(0) ?: "普通"
+            val p1 = presets.getOrNull(1) ?: "除螨"
+            val curPreset = climate?.attrString("preset_mode")
+            val on = climate != null && !offline && mode != "off"
+            drawNode(
+                canvas, "n0", xs[0], ys[0], modeColor("heat"), "加热",
+                if (climate == null) "未绑定" else if (offline) "不可用" else if (mode == "heat") "运行中" else "未运行",
+                climate != null && !offline && mode == "heat", R.drawable.ic_heat,
+                action = { if (climate != null && !offline) setHvacMode("heat") else if (climate == null) listener?.onOpenSettings() },
+                collect = collect, out = out
+            )
+            drawNode(
+                canvas, "n1", xs[1], ys[1], 0xFF5CC8FF.toInt(), "电源",
+                if (climate == null) "未绑定" else if (offline) "不可用" else if (on) "运行中" else "已关",
+                on, R.drawable.ic_power,
+                action = { if (climate != null && !offline) togglePower() else if (climate == null) listener?.onOpenSettings() },
+                collect = collect, out = out
+            )
+            drawNode(
+                canvas, "n2", xs[2], ys[2], 0xFF9D8CFF.toInt(), p0,
+                if (climate == null) "未绑定" else if (offline) "不可用" else if (curPreset == p0) "已选" else "未选",
+                climate != null && !offline && curPreset == p0, R.drawable.ic_sleep,
+                action = { if (climate != null && !offline) setPreset(p0) else if (climate == null) listener?.onOpenSettings() },
+                collect = collect, out = out
+            )
+            drawNode(
+                canvas, "n3", xs[3], ys[3], 0xFF7FE3C4.toInt(), p1,
+                if (climate == null) "未绑定" else if (offline) "不可用" else if (curPreset == p1) "已选" else "未选",
+                climate != null && !offline && curPreset == p1, R.drawable.ic_dry,
+                action = { if (climate != null && !offline) setPreset(p1) else if (climate == null) listener?.onOpenSettings() },
+                collect = collect, out = out
+            )
+        } else {
+            val modes = arrayOf(
+                "cool" to "制冷",
+                "heat" to "制热",
+                "dry" to "除湿",
+                "fan_only" to "送风"
+            )
+            val icons = intArrayOf(R.drawable.ic_ac, R.drawable.ic_heat, R.drawable.ic_dry, R.drawable.ic_fan)
+            val avail = climate?.attrList("hvac_modes")?.map { it.lowercase() }.orEmpty()
+            for (i in 0 until 4) {
+                val m = modes[i].first
+                val nm = modes[i].second
+                val supported = climate == null || avail.isEmpty() || avail.contains(m)
+                val active = climate != null && !offline && supported && mode == m
+                val status = when {
+                    climate == null -> "未绑定"
+                    offline -> "不可用"
+                    !supported -> "不支持"
+                    active -> "运行中"
+                    else -> "未运行"
+                }
+                drawNode(
+                    canvas, "n$i", xs[i], ys[i], if (supported) modeColor(m) else C.GRAY, nm, status, active, icons[i],
+                    action = {
+                        if (climate == null) listener?.onOpenSettings()
+                        else if (!offline && supported) setHvacMode(m)
+                    },
+                    collect = collect, out = out
+                )
+            }
+        }
+
+        val on = climate != null && !offline && mode != "off"
         drawPills(
             canvas,
             listOf(
-                Pill("p0", "－", null, false) { adjustTemp(-1.0) },
-                Pill("p1", if (off) "开机" else "关机", null, false) { togglePower() },
-                Pill("p2", "＋", null, false) { adjustTemp(1.0) }
+                Pill("p0", "－", null, false) { if (item != null && !offline) adjustTemp(-climateStep(climate)) },
+                Pill("p1", if (on) "关机" else "开机", null, false) { if (item != null && !offline) togglePower() },
+                Pill("p2", "＋", null, false) { if (item != null && !offline) adjustTemp(climateStep(climate)) }
             ),
             collect, out
         )
@@ -1192,12 +1325,24 @@ class DialPagerView @JvmOverloads constructor(
                 "灯光 · $on/4 开"
             }
             2 -> {
-                val c = b.climate?.let { states[it] }
-                "空调 · " + when {
-                    c == null -> "未绑定"
+                val items = climateItems(b, states)
+                val idx = climateIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                val cur = items.getOrNull(idx)
+                val c = cur?.id?.let { states[it] }
+                val blanket = cur != null && (c?.let { EntityBindings.isBlanket(it) } ?: cur.blanket)
+                val kind = if (blanket) "水暖毯" else "空调"
+                val kindOf = { x: ClimateItem -> states[x.id]?.let { EntityBindings.isBlanket(it) } ?: x.blanket }
+                val total = items.count { kindOf(it) == blanket }
+                val rank = items.take(idx + 1).count { kindOf(it) == blanket }
+                val label = if (items.size > 1) "$kind $rank/$total" else kind
+                val status = when {
+                    cur == null -> "未绑定"
+                    c == null || c.state == "unavailable" || c.state == "unknown" -> "离线"
                     c.state == "off" -> "已关"
+                    EntityBindings.isBlanket(c) -> "加热 ${targetTempText(c)}"
                     else -> "${modeName(c.state)} ${targetTempText(c)}"
                 }
+                "$label · $status"
             }
             3 -> "音箱 · ${mediaStatus(b.mediaPlayer?.let { states[it] })}"
             else -> "环境 · 实时"
@@ -1416,21 +1561,87 @@ class DialPagerView @JvmOverloads constructor(
         repo.callService("light", "turn_on", st.entityId, mapOf("brightness_pct" to next))
     }
 
-    private fun setMode(m: String) {
-        val id = repo.bindings.value.climate ?: return
-        repo.callService("climate", "set_hvac_mode", id, mapOf("hvac_mode" to m))
+    private data class ClimateItem(val id: String, val blanket: Boolean)
+
+    /** 温控设备顺序：空调组 → 水暖毯组 → 遗留单槽；按 HA 实体能力判定类型（没拿到状态时用分组兜底）。 */
+    private fun climateItems(
+        b: EntityBindings = repo.bindings.value,
+        states: Map<String, HassState> = repo.states.value
+    ): List<ClimateItem> {
+        val out = ArrayList<ClimateItem>()
+        val seen = HashSet<String>()
+        fun add(id: String?, fallbackBlanket: Boolean) {
+            val v = id?.trim().orEmpty()
+            if (v.isEmpty() || !seen.add(v)) return
+            val st = states[v]
+            out.add(ClimateItem(v, if (st != null) EntityBindings.isBlanket(st) else fallbackBlanket))
+        }
+        b.climates.forEach { add(it, false) }
+        b.blankets.forEach { add(it, true) }
+        add(b.climate, false)
+        return out
+    }
+
+    private fun currentClimate(): Pair<ClimateItem, HassState?>? {
+        val items = climateItems()
+        if (items.isEmpty()) return null
+        val item = items[climateIndex.coerceIn(0, items.size - 1)]
+        return item to repo.states.value[item.id]
+    }
+
+    private fun stepClimate(dir: Int) {
+        val items = climateItems()
+        if (items.size <= 1) return
+        val idx = climateIndex.coerceIn(0, items.size - 1)
+        climateIndex = floorMod(idx + dir, items.size)
+        invalidate()
+    }
+
+    private fun climateStep(st: HassState?): Double =
+        st?.attrNumber("target_temp_step")?.takeIf { it > 0.0 } ?: 1.0
+
+    private fun setHvacMode(m: String) {
+        val pair = currentClimate() ?: return
+        val st = pair.second ?: return
+        if (st.state == "unavailable" || st.state == "unknown") return
+        repo.callService("climate", "set_hvac_mode", pair.first.id, mapOf("hvac_mode" to m))
+    }
+
+    private fun setPreset(preset: String) {
+        val pair = currentClimate() ?: return
+        val st = pair.second ?: return
+        if (st.state == "unavailable" || st.state == "unknown") return
+        repo.callService("climate", "set_preset_mode", pair.first.id, mapOf("preset_mode" to preset))
     }
 
     private fun togglePower() {
-        val id = repo.bindings.value.climate ?: return
-        val st = repo.states.value[id] ?: return
-        repo.callService("climate", if (st.state == "off") "turn_on" else "turn_off", id)
+        val pair = currentClimate() ?: return
+        val st = pair.second ?: return
+        if (st.state == "unavailable" || st.state == "unknown") return
+        repo.callService("climate", if (st.state == "off") "turn_on" else "turn_off", pair.first.id)
     }
 
     private fun adjustTemp(delta: Double) {
-        val id = repo.bindings.value.climate ?: return
-        val cur = repo.states.value[id]?.attrNumber("temperature") ?: return
-        repo.callService("climate", "set_temperature", id, mapOf("temperature" to (cur + delta)))
+        val pair = currentClimate() ?: return
+        val st = pair.second ?: return
+        if (st.state == "unavailable" || st.state == "unknown") return
+        val cur = st.attrNumber("temperature") ?: return
+        val min = st.attrNumber("min_temp") ?: 16.0
+        val max = st.attrNumber("max_temp") ?: 32.0
+        val step = climateStep(st)
+        // 先夹到量程，再按 min 对齐步进（避免 0.1/0.5 档出现 26.300000000000004）
+        val raw = (cur + delta).coerceIn(min, max)
+        val snapped = (min + Math.round((raw - min) / step) * step).coerceIn(min, max)
+        val value = Math.round(snapped * 10.0) / 10.0
+        repo.callService("climate", "set_temperature", pair.first.id, mapOf("temperature" to value))
+    }
+
+    private fun drawEllipsizedCentered(canvas: Canvas, text: String, baseline: Float, maxW: Float) {
+        textPaint.textAlign = Paint.Align.CENTER
+        val t = if (textPaint.measureText(text) > maxW) {
+            TextUtils.ellipsize(text, textPaint, maxW, TextUtils.TruncateAt.END).toString()
+        } else text
+        canvas.drawText(t, cx, baseline, textPaint)
     }
 
     companion object {

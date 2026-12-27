@@ -69,13 +69,19 @@ class SettingsStore(context: Context) {
                 if (!v.isJsonArray) return fallback
                 return v.asJsonArray.map { if (it.isJsonPrimitive) it.asString else null }
             }
+            fun padded(k: String, n: Int): List<String?> {
+                val raw = list(k, List(n) { null })
+                return if (raw.size >= n) raw.take(n) else raw + List(n - raw.size) { null }
+            }
             EntityBindings(
                 roomName = str("roomName") ?: "客厅",
-                lights = list("lights", listOf(null, null, null, null)).let { if (it.size >= 4) it.take(4) else it + List(4 - it.size) { null } },
+                lights = padded("lights", 4),
                 climate = str("climate"),
+                climates = padded("climates", 4),
+                blankets = padded("blankets", 2),
                 cover = str("cover"),
                 mediaPlayer = str("mediaPlayer"),
-                scenes = list("scenes", listOf(null, null, null)).let { if (it.size >= 3) it.take(3) else it + List(3 - it.size) { null } },
+                scenes = padded("scenes", 3),
                 tempSensor = str("tempSensor"),
                 humiditySensor = str("humiditySensor"),
                 pm25Sensor = str("pm25Sensor"),

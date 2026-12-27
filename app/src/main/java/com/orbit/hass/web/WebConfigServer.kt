@@ -290,7 +290,9 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         val o = JsonObject()
         o.addProperty("roomName", b.roomName)
         o.add("lights", JsonArray().apply { b.lights.forEach { addNullable(this, it) } })
-        o.addProperty("climate", b.climate)
+        o.addProperty("climate", b.climate ?: b.climates.firstOrNull { !it.isNullOrBlank() })
+        o.add("climates", JsonArray().apply { b.climates.forEach { addNullable(this, it) } })
+        o.add("blankets", JsonArray().apply { b.blankets.forEach { addNullable(this, it) } })
         o.addProperty("cover", b.cover)
         o.addProperty("mediaPlayer", b.mediaPlayer)
         o.add("scenes", JsonArray().apply { b.scenes.forEach { addNullable(this, it) } })
@@ -324,10 +326,19 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             }
             return out
         }
+        val legacy = str("climate")
+        var climates = list("climates", 4)
+        var blankets = list("blankets", 2)
+        if (legacy != null && climates.all { it == null } && blankets.all { it == null }) {
+            // 旧网页/旧客户端只传 climate：放进空调组，运行时按实体能力自适应渲染
+            climates = listOf(legacy, null, null, null)
+        }
         return EntityBindings(
             roomName = str("roomName") ?: d.roomName,
             lights = list("lights", 4),
-            climate = str("climate"),
+            climate = legacy?.takeIf { l -> climates.none { it == l } && blankets.none { it == l } },
+            climates = climates,
+            blankets = blankets,
             cover = str("cover"),
             mediaPlayer = str("mediaPlayer"),
             scenes = list("scenes", 3),
