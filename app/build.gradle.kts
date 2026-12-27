@@ -29,8 +29,8 @@ android {
         applicationId = "com.orbit.hass"
         minSdk = 22
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.3.2"
+        versionCode = 21
+        versionName = "1.3.3"
     }
 
     buildTypes {

@@ -123,6 +123,7 @@ class DialPagerView @JvmOverloads constructor(
     private var hits: List<Hit> = emptyList()
     private var downX = 0f
     private var downY = 0f
+    private var downInCircle = false
     private var dragging = false
     private var longPressAction: (() -> Unit)? = null
 
@@ -262,6 +263,7 @@ class DialPagerView @JvmOverloads constructor(
                 downX = event.x
                 downY = event.y
                 dragging = false
+                downInCircle = hypot(event.x - cx, event.y - cy) <= dm(165f)
                 val hit = hits.firstOrNull { it.contains(event.x, event.y, 1.08f) }
                 if (hit != null) {
                     pressedKey = hit.key
@@ -282,8 +284,13 @@ class DialPagerView @JvmOverloads constructor(
                 if (key != null) {
                     val hit = hits.firstOrNull { it.key == key }
                     if (hit != null && hit.contains(event.x, event.y, 1.25f)) hit.action()
-                } else if (dragging && abs(dx) > dm(34f)) {
-                    setPage(page + if (dx < 0) 1 else -1)
+                } else if (dragging && abs(dx) > dm(34f) && abs(dx) > abs(event.y - downY)) {
+                    // 温控页：圆内左右滑动切换空调/水暖毯；圆外（外环、边缘）仍翻页
+                    if (page == 2 && downInCircle && climateItems().size > 1) {
+                        stepClimate(if (dx < 0) 1 else -1)
+                    } else {
+                        setPage(page + if (dx < 0) 1 else -1)
+                    }
                 }
                 dragging = false
                 endPress()
@@ -1003,41 +1010,26 @@ class DialPagerView @JvmOverloads constructor(
 
         drawHubBase(canvas)
 
-        // 顶部设备切换条：‹ 空调 1/3 ›（多台时才显示）
+        // 顶部设备指示点（多台时显示）：去掉箭头按钮，改为圆内左右滑动切换，点指示点也可直达
         if (items.size > 1) {
-            val kindOf = { x: ClimateItem -> states[x.id]?.let { EntityBindings.isBlanket(it) } ?: x.blanket }
-            val total = items.count { kindOf(it) == blanket }
-            val rank = items.take(climateIndex + 1).count { kindOf(it) == blanket }
-            val swY = cy - dm(103f)
-            val ar = dm(15f)
-            for (dir in intArrayOf(-1, 1)) {
-                val bx = cx + dir * dm(86f)
-                val key = if (dir < 0) "cprev" else "cnext"
-                val down = pressedKey == key
-                fill.shader = null
-                fill.style = Paint.Style.FILL
-                fill.color = if (down) 0x22FFFFFF else 0x10FFFFFF
-                canvas.drawCircle(bx, swY, ar, fill)
-                stroke.shader = null
-                stroke.style = Paint.Style.STROKE
-                stroke.color = 0x1FFFFFFF
-                stroke.strokeWidth = dm(1f)
-                canvas.drawCircle(bx, swY, ar, stroke)
-                val ic = icon(if (dir < 0) R.drawable.ic_chevron_left else R.drawable.ic_chevron_right)
-                if (ic != null) {
-                    DrawableCompat.setTint(ic, 0xFFB9C6D4.toInt())
-                    val s = dm(15f)
-                    ic.setBounds((bx - s / 2f).roundToInt(), (swY - s / 2f).roundToInt(), (bx + s / 2f).roundToInt(), (swY + s / 2f).roundToInt())
-                    ic.draw(canvas)
-                }
+            val dotY = cy - dm(102f)
+            val d = dm(6.2f)
+            val onW = dm(18f)
+            val gap = dm(7f)
+            val widths = FloatArray(items.size) { i -> if (i == climateIndex) onW else d }
+            val totalW = widths.sum() + gap * (items.size - 1)
+            var x = cx - totalW / 2f
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            for (i in items.indices) {
+                val w = widths[i]
+                fill.color = if (i == climateIndex) C.ACCENT else 0x55FFFFFF
+                canvas.drawRoundRect(RectF(x, dotY - d / 2f, x + w, dotY + d / 2f), d / 2f, d / 2f, fill)
                 if (collect) {
-                    out.add(Hit(key, bx, swY, ar + dm(12f), ar + dm(12f)) { stepClimate(dir) })
+                    out.add(Hit("cd$i", x + w / 2f, dotY, w / 2f + dm(8f), dm(16f)) { selectClimate(i) })
                 }
+                x += w + gap
             }
-            setText(dm(12.8f), C.TEXT2, 0.08f)
-            textPaint.textAlign = Paint.Align.CENTER
-            val fm = textPaint.fontMetrics
-            canvas.drawText("$kindName $rank/$total", cx, swY - (fm.ascent + fm.descent) / 2f, textPaint)
         }
 
         // 标题：类型 · 设备名（过长省略）
@@ -1587,6 +1579,13 @@ class DialPagerView @JvmOverloads constructor(
         if (items.isEmpty()) return null
         val item = items[climateIndex.coerceIn(0, items.size - 1)]
         return item to repo.states.value[item.id]
+    }
+
+    private fun selectClimate(idx: Int) {
+        val items = climateItems()
+        if (idx !in items.indices || idx == climateIndex) return
+        climateIndex = idx
+        invalidate()
     }
 
     private fun stepClimate(dir: Int) {
