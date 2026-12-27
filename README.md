@@ -3,7 +3,10 @@
 独立 Android 应用（包名 `com.orbit.hass`，与 MIRA 无关），面向 **800×800 圆形触摸屏**（MAGNEO C110001，Android 5.1）。
 原生 Canvas 绘制可排序的设备表盘、系统页与独立待机时钟。直连 Home Assistant REST + WebSocket，不嵌 WebView，不依赖 HACS / Marketplace。
 
-- 当前版本：**1.7.0 开发版（versionCode 29）**
+**1.7.0 开发版 · versionCode 29**　[项目进度与待办](docs/PROGRESS.md) · [测试包与真机反馈](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [语音交互模拟](docs/Orbit-1.7.0-voice-demo.html)
+
+已完成本地编译与模拟回归。当前优先核对快捷设置、翻页残影、麦克风与 HA 语音条件。实际唤醒率、语音控制和扬声器播报仍待 29 版实测。
+
 - 详细设备与部署说明：[docs/DEVICE.md](docs/DEVICE.md)
 - 完整版本记录：[docs/CHANGELOG.md](docs/CHANGELOG.md)
 
@@ -36,7 +39,7 @@
 
 设备库按 HA 实体显示，一个物理设备可能对应多行。支持灯、开关、风扇、加湿器、部分遮阳设备、温控、媒体与选项类实体的常用操作。无对应控制或离线时只显示状态。详见 [1.4.0 基础验收](docs/DEVICE-1.4.md) 和 [1.4.1 增量验收](docs/DEVICE-1.4.1.md)。
 
-在项目根目录执行 `node tests/webconfig.test.cjs` 检查配置交互，执行 `node tests/demo.cjs` 生成离线体验页 Orbit-demo.html。模拟数据仅在当前页面生效。
+在项目根目录执行 `node tests/webconfig.test.cjs` 检查配置交互，执行 `node tests/demo.cjs` 生成离线体验页 Orbit-demo.html。只使用模拟数据，可在浏览器本地保存演示布局。
 
 ## 1.3.5 实机截图
 
@@ -70,7 +73,7 @@
 | 圆屏几何 | 绘制以 800 为基准（`u = min(w,h)/800`）；中心球 r=144，快捷胶囊 r=288，控制环（箭头/页点）r=334，刻度环 358→380，可视半径约 389 |
 | 配置服务 | `http://<设备IP>:8765`（端口 8765–8785，仅扫码页打开时启动，4 位配对码每次重生成） |
 | 签名 | 固定 `.signing/orbit-release.jks`（alias `orbit`，SHA-256 `2d83ccc6…28088`），升级必须同签名并递增 versionCode |
-| 实测 HA | Home Assistant 2026.12.3，691 个实体在线 |
+| 历史实测 HA | Home Assistant 2026.12.3，691 个实体在线 |
 
 设备详细参数、Home Assistant 侧实体/服务要求、安装升级、手势速查与已知限制见 [docs/DEVICE.md](docs/DEVICE.md)。
 
@@ -91,8 +94,8 @@
 通用手势：
 - 圆屏外环区域左右滑动或点两侧箭头翻页，点底部页点直达，顶部弧段随页面移动。
 - 点顶部状态胶囊或**长按中心圆环**打开设置。
-- 返回键：先收灯光列表 → 再关设置 → 再回概览页。
-- 未绑定节点点一下直接进设置。
+- 返回键：先收灯光列表 或退出当前浮层，再回首个非时钟页。
+- 常用总览空位点一下进设置，设备表盘空位可选择功能。
 
 ---
 
@@ -102,7 +105,7 @@
 
 1. 首次启动直接进入扫码页：`Orbit` 标题、二维码、4 位配对码、地址 `http://<设备IP>:8765`、底部「返回」。
 2. 手机扫码（自动带入配对码）或浏览器打开该地址，默认「账号密码」模式：
-   - **HA 地址**：如 `http://hiwbj.cn:8123`、`https://ha.example.com` 或裸 `192.168.6.103:8123`（自动探测 http/https）
+   - **HA 地址**：如 `http://homeassistant.local:8123`、`https://ha.example.com` 或裸 `192.168.1.20:8123`（自动探测 http/https）
    - **账号 / 密码**：HA 登录账号，走 `/auth/login_flow` + `/auth/token` 换 `access_token` + `refresh_token`
    - 或切到「长期令牌」粘贴 HA 长期访问令牌（开 MFA 的账号用这个）
 3. 点「连接」→ 显示 HA 版本与实体列表。
@@ -136,8 +139,8 @@
 
 - 连接顺序：`GET /api/states` 拉全量 → `ws://host:8123/api/websocket` → `auth` → `subscribe_events(state_changed)`
 - 令牌无效（401 / `auth_invalid`）：顶部显示「令牌无效」，停止重连，避免触发 HA `ip_ban`
-- 断线：1s→2s→4s→8s→16s→30s 指数退避重连，OkHttp 20s ping 保活
-- 所有写操作走 `POST /api/services/<domain>/<service>`，失败弹出 HA 返回的 message
+- 断线：2s→4s→8s→16s→30s 指数退避重连，OkHttp 20s ping 保活
+- 圆屏直接控制设备走 `POST /api/services/<domain>/<service>`，语音请求另走 Assist WebSocket
 
 ---
 
@@ -152,23 +155,28 @@ orbit-hass-android/
 │  │  ├─ HassState.kt            实体状态模型（state/attributes 取值）
 │  │  ├─ HassClient.kt           REST + 登录/刷新令牌（/auth/login_flow、/auth/token）
 │  │  ├─ HassRepository.kt       WebSocket 长连接、自动重连、令牌自动续期、服务调用
-│  │  └─ EntityBindings.kt       五页快捷位及有序收藏
+│  │  └─ EntityBindings.kt       表盘顺序、功能、系统快捷位与收藏
+│  ├─ data/AssistSession.kt      HA 首选助手、唤醒词及语音事件
+│  ├─ voice/                     麦克风、字幕与播报生命周期
 │  ├─ settings/SettingsStore.kt  地址/令牌/绑定持久化，令牌 API 23+ 优先使用 AndroidKeyStore，API 22 仅 Base64 编码
 │  ├─ web/
-│  │  ├─ WebConfigServer.kt      设置页期间的局域网配置 HTTP 服务（8765-8785，4 位配对码）
+│  │  ├─ WebConfigServer.kt      扫码页期间的局域网配置 HTTP 服务（8765-8785，4 位配对码）
 │  │  └─ QrCode.kt               纯 Kotlin 二维码编码器（byte 模式 / EC M / V1-10）
 │  └─ ui/
 │     ├─ DialPagerView.kt        圆屏自绘：刻度、中心球、4 节点、胶囊、箭头、页点、手势
-│     ├─ SettingsOverlay.kt      设置页：配置页、扫码页、实体选择器
+│     ├─ SettingsOverlay.kt      快捷设置及扫码配对
+│     ├─ VoiceView.kt            等待、聆听、思考、回复与关闭麦克风
+│     ├─ QuickSettings.kt        圆屏四个快捷设置按钮
 │     └─ QrCodeView.kt           绘制扫码二维码
 ├─ app/src/main/assets/webconfig.html  手机/电脑网页配置页（深色、响应式、原生 JS）
 ├─ app/src/main/res/             vector 图标（灯/空调/窗帘/音箱/模式/预设）、主题、图标
 ├─ docs/
+│  ├─ PROGRESS.md                任务、优先级、验收结论与剩余工作
 │  ├─ DEVICE.md                  设备参数、HA 要求、安装升级、手势、已知限制
 │  ├─ CHANGELOG.md               完整版本记录
 │  └─ screenshots/               10 张实机/网页配置截图
 ├─ .signing/                     发布签名（orbit-release.jks + orbit-release.properties，不入库）
-├─ local.properties              sdk.dir=E:/mira-build/sdk（不入库）
+├─ local.properties              本机 SDK 路径（不入库）
 └─ release-output/               各版本 APK 副本（*.apk 不入库）
 ```
 
@@ -176,26 +184,19 @@ orbit-hass-android/
 
 ## 构建
 
+从项目根目录运行。使用 JDK 17、Android SDK 34、Gradle 8.2、AGP 8.2.0 和 Kotlin 1.9.20。配置 ANDROID_HOME 或不入库的 local.properties。依赖已缓存时可加 --offline。Windows 项目路径含非 ASCII 字符且 Gradle 阻止构建时，可改用纯英文路径。
+
 ```powershell
-# 目录：C:\Users\wbj\WorkBuddy\2026-12-16-10-10-16\orbit-hass-android
-$env:JAVA_HOME = "C:\Users\wbj\Tools\jdk-21.0.12.1"
-E:\mira-build\gradle-8.2\bin\gradle.bat :app:assembleRelease --offline
-# 产物：app\build\outputs\apk\release\app-release.apk
+.\gradlew.bat :app:assembleDebug :app:assembleRelease
 ```
 
-- Gradle 8.2 / AGP 8.2.0 / Kotlin 1.9.20 / compileSdk 34 / minSdk 22 / targetSdk 34 / Java 17
-- 依赖：appcompat 1.6.1、core-ktx 1.12.0、lifecycle-runtime-ktx 2.7.0、okhttp 4.12.0、gson 2.10.1、coroutines 1.7.3（本地缓存可离线构建）
-- 正式签名固定用 `.signing/orbit-release.jks`（alias `orbit`），升级必须同签名并递增 `versionCode`
+未配置本地签名时，发布产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。请按 [签名和安装步骤](docs/DEVICE-1.7.0.md) 在设备侧处理。不要用调试签名覆盖正式版。
 
 ## 验证
 
-```powershell
-adb install -r app\build\outputs\apk\release\app-release.apk
-adb shell am start -n com.orbit.hass/.MainActivity
-adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
-```
-
-预期：启动进入圆屏概览页（未配置时顶部「未配置」灰色胶囊，并自动进扫码页）；保存正确地址+账号密码/令牌后顶部变「客厅 · 已连接」绿色，节点随 HA 实体状态点亮/熄灭，HA 里操作实体后圆屏 1 秒内同步。
+- 用 Node.js 运行 `node tests/webconfig.test.cjs`。完整离线检查使用 PowerShell 执行 `./tests/check.ps1`，需要 JDK 17、Gradle 8.2 和项目依赖缓存。独立安装工具链时设置 JAVA_HOME、GRADLE_HOME 和 GRADLE_USER_HOME。
+- [当前进度与回执索引](docs/PROGRESS.md)区分本地模拟结果和真机结论。1.7.0 已完成 Debug、Release 组装和本地检查，未运行完整 lint。
+- 顶部历史截图来自 1.3.5，当前表盘、待机和快捷设置以开发版为准。语音交互模拟需下载单个 HTML 后打开，不使用麦克风。
 
 ---
 
@@ -217,6 +218,11 @@ adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
 | 1.3.4 | 22 | 温控页中心去重：胶囊改「温控 3/6 · 已关」、标题仅设备名、温度加「目标温度」小标、次要行小字 |
 | 1.3.5 | 23 | 温控页圆内排版重做：垂直居中、88sp 细体温度、上标单位、双列指标（当前 / 湿度或预设）；补齐 `docs/` 截图与文档 |
 | 1.4.0 | 24 | 按实体能力生成操作、全部设备及收藏、六个温控快捷位、空位与网页保存修复 |
+| 1.4.1 | 25 | 设备简称、类型和搜索、列表返回及防误触 |
+| 1.5.0 | 26 | HA 区域自动归类、网页设置首页和状态同步测试 |
+| 1.5.1 | 27 | 恢复圆形风格，灯态和常用设备 H1–H5 通过 |
+| 1.6.0 | 28 | 单设备四功能表盘、拖动编辑、独立待机时钟、翻页裁剪和调光 |
+| 1.7.0 | 29 | 圆屏快捷设置、HA 免触唤醒、字幕与可选播报，待真机验收 |
 
 更细的逐版本说明（含修复原因与实测记录）见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
