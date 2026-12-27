@@ -112,6 +112,11 @@ class DialPagerView @JvmOverloads constructor(
     private var pressedKey: String? = null
     private var lastSceneId: String? = null
 
+    // 灯光页：点「N 盏已开」展开为灯光列表
+    private var lightsExpanded = false
+    private var lightsT = 0f
+    private var lightsAnim: ValueAnimator? = null
+
     private var hits: List<Hit> = emptyList()
     private var downX = 0f
     private var downY = 0f
@@ -154,6 +159,7 @@ class DialPagerView @JvmOverloads constructor(
     fun setPage(target: Int, animate: Boolean = true) {
         val t = floorMod(target, PAGES)
         if (t == page && animator?.isRunning != true) return
+        if (t != page) collapseLightsImmediate()
         val from = offset
         var to = t.toFloat()
         val diff = to - from
@@ -192,11 +198,56 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     fun handleBack(): Boolean {
+        if (lightsExpanded) {
+            setLightsExpanded(false)
+            return true
+        }
         if (page != 0) {
             setPage(0)
             return true
         }
         return false
+    }
+
+    private fun setLightsExpanded(open: Boolean) {
+        if (lightsExpanded == open) return
+        lightsExpanded = open
+        val from = lightsT
+        val to = if (open) 1f else 0f
+        if (abs(from - to) < 0.001f) {
+            lightsT = to
+            invalidate()
+            return
+        }
+        val old = lightsAnim
+        lightsAnim = null
+        old?.cancel()
+        val anim = ValueAnimator.ofFloat(from, to)
+        anim.duration = 200
+        anim.interpolator = DecelerateInterpolator()
+        anim.addUpdateListener {
+            lightsT = it.animatedValue as Float
+            invalidate()
+        }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (lightsAnim === animation) {
+                    lightsT = to
+                    lightsAnim = null
+                    invalidate()
+                }
+            }
+        })
+        lightsAnim = anim
+        anim.start()
+    }
+
+    private fun collapseLightsImmediate() {
+        val old = lightsAnim
+        lightsAnim = null
+        old?.cancel()
+        lightsExpanded = false
+        lightsT = 0f
     }
 
     // ---------------------------------------------------------------- touch
@@ -266,6 +317,14 @@ class DialPagerView @JvmOverloads constructor(
                 if (st != null) cycleBrightness(st) else listener?.onOpenSettings()
             }
         }
+        if (page == 1 && hit.key.startsWith("r")) {
+            val idx = hit.key.removePrefix("r").toIntOrNull() ?: return null
+            return {
+                val id = repo.bindings.value.lights.getOrNull(idx)
+                val st = id?.let { repo.states.value[it] }
+                if (st != null) cycleBrightness(st)
+            }
+        }
         return null
     }
 
@@ -326,7 +385,7 @@ class DialPagerView @JvmOverloads constructor(
 
         val states = repo.states.value
         val b = repo.bindings.value
-        val animating = animator?.isRunning == true
+        val animating = animator?.isRunning == true || lightsAnim?.isRunning == true
         val collecting = !animating && abs(offset - page) < 0.002f
         val newHits = ArrayList<Hit>()
 
@@ -693,30 +752,36 @@ class DialPagerView @JvmOverloads constructor(
         val onLights = bound.filter { it.state == "on" }
         val avg = if (onLights.isEmpty()) 0 else onLights.map { lightPct(it) }.average().roundToInt()
 
-        drawHubBase(canvas)
-        setText(dm(14f), C.TEXT2, 0.3f)
-        drawCentered(canvas, "灯光", cx, cy - dm(56f), dm(220f))
-        setText(dm(43f), C.TEXT, 0.02f, 3)
-        drawCentered(canvas, if (bound.isEmpty()) "未绑定" else "${onLights.size} 盏已开", cx, cy - dm(4f), dm(250f))
-        drawDivider(canvas, cy + dm(22f))
-        setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
-        drawCentered(canvas, if (onLights.isEmpty()) "平均亮度 —" else "平均亮度 $avg%", cx, cy + dm(48f), dm(230f))
+        if (lightsExpanded || lightsT > 0.001f) {
+            drawLightsPanel(canvas, states, b, collect, out)
+        } else {
+            drawHubBase(canvas)
+            setText(dm(14f), C.TEXT2, 0.3f)
+            drawCentered(canvas, "灯光", cx, cy - dm(56f), dm(220f))
+            setText(dm(43f), C.TEXT, 0.02f, 3)
+            drawCentered(canvas, if (bound.isEmpty()) "未绑定" else "${onLights.size} 盏已开", cx, cy - dm(4f), dm(250f))
+            drawDivider(canvas, cy + dm(22f))
+            setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
+            drawCentered(canvas, if (onLights.isEmpty()) "平均亮度 —" else "平均亮度 $avg%", cx, cy + dm(48f), dm(230f))
+            setText(dm(11.6f), C.TEXT3, 0.08f)
+            drawCentered(canvas, "轻点展开", cx, cy + dm(76f), dm(200f))
 
-        val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
-        val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
-        for (i in 0 until 4) {
-            val st = lights[i]
-            val status = when {
-                st != null -> lightStatus(st)
-                b.lights.getOrNull(i) == null -> "未绑定"
-                else -> "不可用"
+            val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
+            val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
+            for (i in 0 until 4) {
+                val st = lights[i]
+                val status = when {
+                    st != null -> lightStatus(st)
+                    b.lights.getOrNull(i) == null -> "未绑定"
+                    else -> "不可用"
+                }
+                drawNode(
+                    canvas, "n$i", xs[i], ys[i], C.LIGHT_COLORS[i],
+                    st?.friendlyName ?: "灯光 ${i + 1}", status, st?.state == "on", R.drawable.ic_light,
+                    action = { if (st != null) toggleLight(st) else listener?.onOpenSettings() },
+                    collect = collect, out = out
+                )
             }
-            drawNode(
-                canvas, "n$i", xs[i], ys[i], C.LIGHT_COLORS[i],
-                st?.friendlyName ?: "灯光 ${i + 1}", status, st?.state == "on", R.drawable.ic_light,
-                action = { if (st != null) toggleLight(st) else listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
         }
 
         val ids = bound.map { it.entityId }
@@ -734,6 +799,168 @@ class DialPagerView @JvmOverloads constructor(
             ),
             collect, out
         )
+    }
+
+    /** 灯光页展开态：居中的灯光列表卡片（名称 / 状态 / 开关），轻点行切换，长按调亮度。 */
+    private fun drawLightsPanel(
+        canvas: Canvas,
+        states: Map<String, HassState>,
+        b: EntityBindings,
+        collect: Boolean,
+        out: MutableList<Hit>
+    ) {
+        val rows = b.lights.mapIndexedNotNull { i, id -> if (id == null) null else Triple(i, id, states[id]) }
+        val onCount = rows.count { it.third?.state == "on" }
+
+        val panelW = dm(408f)
+        val headerH = dm(60f)
+        val rowH = dm(66f)
+        val rowGap = dm(8f)
+        val footerH = dm(42f)
+        val bodyH = if (rows.isEmpty()) dm(84f) else rows.size * rowH + (rows.size - 1) * rowGap
+        val totalH = headerH + bodyH + footerH
+
+        val sc = 0.94f + 0.06f * lightsT
+        canvas.save()
+        canvas.scale(sc, sc, cx, cy)
+
+        val left = cx - panelW / 2f
+        val right = cx + panelW / 2f
+        val top = cy - totalH / 2f
+        val bottom = cy + totalH / 2f
+        val card = RectF(left, top, right, bottom)
+
+        fill.style = Paint.Style.FILL
+        fill.shader = LinearGradient(cx, top, cx, bottom, 0xFF1A2433.toInt(), 0xFF0D141E.toInt(), Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(card, dm(36f), dm(36f), fill)
+        fill.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.shader = null
+        stroke.color = 0x26FFFFFF
+        stroke.strokeWidth = dm(1.2f)
+        canvas.drawRoundRect(card, dm(36f), dm(36f), stroke)
+
+        // header: 灯光 · N 盏已开
+        val hx = left + dm(26f)
+        val headerBase = top + dm(37f)
+        setText(dm(15.2f), C.ON_LABEL, 0.05f, 1)
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(if (rows.isEmpty()) "灯光 · 未绑定" else "灯光 · $onCount 盏已开", hx, headerBase, textPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+
+        // 收起 pill
+        val cpW = dm(64f)
+        val cpH = dm(30f)
+        val cp = RectF(right - dm(20f) - cpW, top + dm(15f), right - dm(20f), top + dm(15f) + cpH)
+        fill.style = Paint.Style.FILL
+        fill.color = if (pressedKey == "collapse") 0x24FFFFFF else 0x0FFFFFFF
+        canvas.drawRoundRect(cp, cpH / 2f, cpH / 2f, fill)
+        stroke.color = 0x22FFFFFF
+        stroke.strokeWidth = dm(1f)
+        canvas.drawRoundRect(cp, cpH / 2f, cpH / 2f, stroke)
+        setText(dm(12.8f), 0xFFB9C6D4.toInt(), 0.04f)
+        val cfm = textPaint.fontMetrics
+        canvas.drawText("收起", cp.centerX(), cp.centerY() - (cfm.ascent + cfm.descent) / 2f, textPaint)
+        if (collect) {
+            out.add(Hit("collapse", cp.centerX(), cp.centerY(), cp.width() / 2f + dm(5f), cpH / 2f + dm(7f)) {
+                setLightsExpanded(false)
+            })
+        }
+
+        var y = top + headerH
+        if (rows.isEmpty()) {
+            setText(dm(14.4f), C.TEXT3, 0.04f)
+            drawCentered(canvas, "还没有绑定灯光", cx, y + bodyH / 2f, panelW - dm(48f))
+        } else {
+            rows.forEach { (slot, id, st) ->
+                val color = C.LIGHT_COLORS[slot % C.LIGHT_COLORS.size]
+                val on = st?.state == "on"
+                val rowRect = RectF(left + dm(18f), y, right - dm(18f), y + rowH)
+                val pressed = pressedKey == "r$slot"
+
+                fill.style = Paint.Style.FILL
+                fill.color = when {
+                    on -> argb(if (pressed) 0.17f else 0.09f, color)
+                    pressed -> 0x16FFFFFF
+                    else -> 0x0AFFFFFF
+                }
+                canvas.drawRoundRect(rowRect, dm(22f), dm(22f), fill)
+                stroke.color = if (on) argb(0.34f, color) else 0x12FFFFFF
+                stroke.strokeWidth = dm(1.1f)
+                canvas.drawRoundRect(rowRect, dm(22f), dm(22f), stroke)
+
+                val rcy = rowRect.centerY()
+                // 左侧图标气泡
+                val ix = rowRect.left + dm(34f)
+                fill.style = Paint.Style.FILL
+                fill.color = if (on) argb(0.20f, color) else 0x12FFFFFF
+                canvas.drawCircle(ix, rcy, dm(19f), fill)
+                val d = icon(R.drawable.ic_light)
+                if (d != null) {
+                    DrawableCompat.setTint(d, if (on) color else 0xFF93A1B0.toInt())
+                    val isz = dm(22f).roundToInt()
+                    d.setBounds(
+                        (ix - isz / 2f).roundToInt(), (rcy - isz / 2f).roundToInt(),
+                        (ix + isz / 2f).roundToInt(), (rcy + isz / 2f).roundToInt()
+                    )
+                    d.draw(canvas)
+                }
+
+                // 名称 + 状态
+                val tx = rowRect.left + dm(64f)
+                val textMax = (rowRect.right - dm(76f)) - tx
+                val nm = st?.friendlyName ?: "灯光 ${slot + 1}"
+                setText(dm(15.2f), if (on) C.ON_LABEL else C.LABEL, 0.02f, if (on) 1 else 0)
+                textPaint.textAlign = Paint.Align.LEFT
+                if (textPaint.measureText(nm) > textMax) {
+                    canvas.drawText(TextUtils.ellipsize(nm, textPaint, textMax, TextUtils.TruncateAt.END).toString(), tx, rcy - dm(3f), textPaint)
+                } else {
+                    canvas.drawText(nm, tx, rcy - dm(3f), textPaint)
+                }
+                val usable = st != null && st.state != "unavailable" && st.state != "unknown"
+                setText(dm(12.4f), if (on) color else C.TEXT3, 0.04f)
+                textPaint.textAlign = Paint.Align.LEFT
+                val status = when {
+                    st == null || id.isBlank() -> "不可用"
+                    !usable -> "不可用"
+                    else -> lightStatus(st)
+                }
+                canvas.drawText(status, tx, rcy + dm(16f), textPaint)
+                textPaint.textAlign = Paint.Align.CENTER
+
+                // 右侧开关
+                val swW = dm(48f)
+                val swH = dm(26f)
+                val sw = RectF(rowRect.right - dm(18f) - swW, rcy - swH / 2f, rowRect.right - dm(18f), rcy + swH / 2f)
+                fill.style = Paint.Style.FILL
+                fill.color = if (on) argb(0.88f, color) else 0x22FFFFFF
+                canvas.drawRoundRect(sw, swH / 2f, swH / 2f, fill)
+                stroke.color = if (on) 0x00FFFFFF else 0x26FFFFFF
+                stroke.strokeWidth = dm(1f)
+                canvas.drawRoundRect(sw, swH / 2f, swH / 2f, stroke)
+                fill.color = if (on) 0xFF0B111A.toInt() else 0xFF8FA1B4.toInt()
+                val knobX = if (on) sw.right - swH / 2f else sw.left + swH / 2f
+                canvas.drawCircle(knobX, sw.centerY(), dm(10.5f), fill)
+
+                if (collect) {
+                    out.add(Hit("r$slot", rowRect.centerX(), rowRect.centerY(), rowRect.width() / 2f, rowRect.height() / 2f) {
+                        toggleLightSlot(slot)
+                    })
+                }
+                y += rowH + rowGap
+            }
+        }
+
+        setText(dm(11.8f), C.TEXT3, 0.06f)
+        drawCentered(canvas, "轻点切换 · 长按调节亮度", cx, bottom - dm(18f), panelW - dm(60f))
+
+        canvas.restore()
+    }
+
+    private fun toggleLightSlot(slot: Int) {
+        val id = repo.bindings.value.lights.getOrNull(slot) ?: return
+        val st = repo.states.value[id]
+        repo.callService("light", if (st?.state == "on") "turn_off" else "turn_on", id)
     }
 
     private fun drawClimate(
@@ -978,7 +1205,15 @@ class DialPagerView @JvmOverloads constructor(
         drawChip(canvas, dotColor, chipText, collect, out)
         drawArrows(canvas, collect, out)
         drawDots(canvas, collect, out)
-        if (collect) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) { /* long-press only */ })
+        if (collect) {
+            out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
+                if (page == 1) setLightsExpanded(!lightsExpanded)
+            })
+            if (page == 1 && lightsExpanded) {
+                // 点击卡片外任意位置收起
+                out.add(Hit("backdrop", cx, cy, dm(640f), dm(640f)) { setLightsExpanded(false) })
+            }
+        }
     }
 
     private fun drawChip(

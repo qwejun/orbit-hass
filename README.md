@@ -177,3 +177,8 @@ adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
 - 服务端 `/api/probe` 走 HA `/auth/login_flow` 两步 + `/auth/token` 换 access_token/refresh_token；返回实体列表与登录凭证，`/api/config` 保存后 `HassRepository.saveLogin()` 落盘（refresh_token 同样走 AndroidKeyStore 加密）。
 - App 端 `HassRepository.freshToken()` 在 access_token 过期前 60 秒用 refresh_token 自动续期并保存；长期令牌模式不受影响。
 - 两步验证（MFA）账号会提示改用长期访问令牌。
+
+## 1.3.1 灯光页汇总可展开为灯光列表
+
+- 灯光页中心「N 盏已开」增加「轻点展开」：点击后展开灯光列表卡片（每盏已绑定灯的完整名称、开关状态/亮度、右侧开关）。
+- 列表内轻点一行切换该灯；长按一行按 25/50/75/100% 循环调亮度；右上角「收起」、点击卡片外任意处、返回键或翻页都会收起。
