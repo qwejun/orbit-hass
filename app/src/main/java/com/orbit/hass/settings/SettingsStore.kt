@@ -9,6 +9,8 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.orbit.hass.data.EntityBindings
+import com.orbit.hass.data.StandbyTimer
+import com.orbit.hass.data.DialPage
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -70,14 +72,25 @@ class SettingsStore(context: Context) {
                 return v.asJsonArray.map { if (it.isJsonPrimitive) it.asString else null }
             }
             fun padded(k: String, n: Int): List<String?> {
-                val raw = list(k, List(n) { null })
-                return if (raw.size >= n) raw.take(n) else raw + List(n - raw.size) { null }
+                val entries = list(k, List(n) { null })
+                return if (entries.size >= n) entries else entries + List(n - entries.size) { null }
             }
             EntityBindings(
+                pages = DialPage.read(o.get("pages")) ?: DialPage.defaults(),
+                standbySeconds = StandbyTimer.decode(o.get("standbySeconds")),
                 roomName = str("roomName") ?: "客厅",
+                home = EntityBindings.readHome(o.get("home")),
+                aliases = EntityBindings.readAliases(o.get("aliases")),
+                favorites = list("favorites", emptyList()).filterNotNull().distinct(),
                 lights = padded("lights", 4),
-                climate = str("climate"),
-                climates = padded("climates", 4),
+                climate = null,
+                climates = padded("climates", 4).toMutableList().apply {
+                    val legacy = str("climate")
+                    if (!legacy.isNullOrBlank() && legacy !in this && legacy !in padded("blankets", 2)) {
+                        val free = indexOf(null)
+                        if (free >= 0) this[free] = legacy else add(legacy)
+                    }
+                },
                 blankets = padded("blankets", 2),
                 cover = str("cover"),
                 mediaPlayer = str("mediaPlayer"),
