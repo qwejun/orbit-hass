@@ -1,0 +1,141 @@
+// Run with node tests/webconfig.test.cjs. No network or real HA credentials.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const html = fs.readFileSync(__dirname + '/../app/src/main/assets/webconfig.html', 'utf8')
+const script = html.split('<script>')[1].split('</script>')[0]
+new vm.Script(script)
+const nodes = {}
+function element() {
+  return {
+    value: '', children: [], setAttribute(k, v) { this[k] = v },
+    querySelector() { return null }, focus() {}, remove() {},
+    appendChild(node) { this.children.push(node) },
+    addEventListener(event, fn) { this[event] = fn },
+    set textContent(value) { this.children = []; this.text = value }
+  }
+}
+for (const [,id] of html.matchAll(/ id="([^"]+)"/g)) nodes[id] = element()
+const ids = Array.from({length: 6}, (_, i) => 'climate.test' + i)
+const saved = {aliases: {'sensor.missing':'窗边', 'light.a':'主灯'}, climates: ids.slice(0, 4), blankets: ids.slice(4), favorites: ['sensor.missing'], lights: [null, 'light.a', null, null]}
+const states = [...ids, 'light.a', ...Array.from({length: 720}, (_, i) => 'switch.device' + i)]
+  .map(entityId => ({entityId, name: entityId, domain: entityId.split('.')[0]}))
+const ctx = {
+  document: {getElementById: id => nodes[id], createElement: element, createTextNode: text => ({nodeValue: text}), querySelectorAll: () => []},
+  state: {probe: {states}}
+}
+vm.runInNewContext(script.slice(script.indexOf('function el('), script.indexOf('function post(')), ctx)
+ctx.applyBindings(saved)
+nodes.room.value = '新房间'
+const extract = () => JSON.parse(JSON.stringify(ctx.collectBindings()))
+for (const key of Object.keys(saved)) assert.deepEqual(extract()[key], saved[key])
+assert.equal(extract().roomName, '新房间')
+nodes.findDevice.value = 'device719'
+nodes.findDevice.input()
+assert.equal(nodes.matches.children.length, 1)
+nodes.matches.children[0].children[1].click()
+assert.deepEqual(extract().favorites, ['sensor.missing','switch.device719'])
+nodes.pinned.children[1].children[1].click()
+assert.deepEqual(extract().favorites, ['switch.device719','sensor.missing'])
+nodes.pinned.children[1].children[2].click()
+assert.deepEqual(extract().favorites, ['switch.device719'])
+nodes.deviceType.value = 'light'
+nodes.deviceType.change()
+assert.equal(nodes.matches.children.length, 0)
+nodes.findDevice.value = '主灯'
+nodes.findDevice.input()
+assert.equal(nodes.matches.children.length, 1)
+const row = nodes.matches.children[0]
+row.children[0].click()
+const rename = row.children[2]
+rename.value = '  餐桌  '
+rename.input()
+assert.equal(extract().aliases['light.a'], '餐桌')
+assert.equal(extract().lights[1], 'light.a')
+assert.equal(extract().aliases['sensor.missing'], '窗边')
+rename.value = ''
+rename.input()
+assert.equal(extract().aliases['light.a'], undefined)
+nodes.deviceType.value = 'switch'
+nodes.findDevice.value = ''
+nodes.deviceType.change()
+assert.equal(nodes.matches.children.length, 40)
+nodes.moreDevices.click()
+assert.equal(nodes.matches.children.length, 80)
+ctx.applyBindings({climate:ids[0]})
+assert.deepEqual(extract().aliases, {})
+assert.equal(extract().climates[0], ids[0])
+assert.deepEqual(extract().blankets, [null,null])
+ctx.applyBindings({cover:'cover.one'})
+assert.deepEqual(Array.from(ctx.homeLayout()),[null,null,'cover.one',null])
+assert.equal(extract().standbySeconds,60)
+for (const sec of [0,30,60,180,300]) {
+  ctx.applyBindings({standbySeconds:sec})
+  assert.equal(extract().standbySeconds,sec)
+}
+ctx.applyBindings({standbySeconds:1})
+assert.equal(extract().standbySeconds,60)
+states[0].areaId = 'kitchen'
+states[0].areaName = '厨房'
+states[1].areaId = 'hall'
+states[1].areaName = '客厅'
+ctx.applyBindings({favorites:ids})
+assert.equal(nodes.deviceArea.hidden,false)
+assert.equal(extract().home,null)
+nodes.home2.onclick()
+nodes.deviceArea.value = 'hall'
+nodes.deviceArea.change()
+assert.equal(nodes.matches.children.length,1)
+nodes.matches.children[0].children[1].click()
+assert.deepEqual(extract().home,[ids[0],ids[2],ids[1],ids[3]])
+nodes.home1.onclick()
+nodes.clearHome.onclick()
+const persisted = extract()
+ctx.applyBindings(persisted)
+assert.deepEqual(extract().home,[ids[0],null,ids[1],ids[3]])
+assert.deepEqual(extract().favorites,ids)
+nodes.home0.onclick()
+nodes.deviceArea.value = '-unassigned-'
+nodes.deviceArea.change()
+nodes.deviceType.value = 'climate'
+nodes.deviceType.change()
+assert.equal(nodes.matches.children.length,4)
+nodes.autoHome.onclick()
+assert.equal(extract().home,null)
+ctx.applyBindings({home:[null,null,null,null]})
+assert.deepEqual(extract().home,[null,null,null,null])
+nodes.findDevice.value = '厨房'
+nodes.findDevice.input()
+assert.equal(nodes.matches.children.length,1)
+console.log('PASS: rooms, unassigned, home swap, manual blanks, restored favorites, form round-trip')
+console.log('PASS: 727 entities, legacy config, empty slots, six thermostats, missing favorite, search, add, reorder, remove, type, short name, paging')
+
+const ac = states[0], aux = states[1], other = states[2]
+ac.group = aux.group = ac.entityId
+ac.functions = ['power','mode','temperature','fan','swing','status'].map(k=>({key: ac.entityId+'#'+k,label:k}))
+aux.functions = [{key:aux.entityId+'#power',label:'辅助'}]
+other.functions = [{key:other.entityId+'#power',label:'其他'}]
+ctx.applyBindings({})
+assert.equal(extract().pages.length,6)
+assert.equal(ctx.addPage('device',ac.entityId),true)
+assert.equal(ctx.addPage('device',aux.entityId),false)
+assert.equal(ctx.addPage('device','missing.id'),false)
+ctx.movePage(6,0)
+ctx.swapTiles(0,1)
+assert.equal(ctx.setFunction(1,other.functions[0].key),false)
+assert.equal(ctx.setFunction(1,aux.functions[0].key),true)
+assert.equal(ctx.setFunction(0,ac.functions[4].key),true)
+ctx.setFunction(3,ac.functions[4].key)
+const first=extract().pages[0]
+assert.deepEqual(first.order,[1,0,2,3])
+assert.deepEqual(first.slots,[aux.functions[0].key,ac.functions[3].key,ac.functions[2].key,ac.functions[4].key])
+ctx.applyBindings(extract())
+assert.deepEqual(extract().pages[0],first)
+ctx.removePage()
+assert.equal(extract().pages.length,6)
+ctx.undoPage()
+assert.deepEqual(extract().pages[0],first)
+ctx.applyBindings({pages:[first,ctx.makePage('clock')]})
+ctx.removePage()
+assert.equal(extract().pages.length,2)
+console.log('PASS: device grouping, same-device replacement, swap, reorder, undo, clock-only guard, reload')
