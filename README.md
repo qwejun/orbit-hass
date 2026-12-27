@@ -157,3 +157,11 @@ adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
 
 - 删除 drawArc 及刻度避让逻辑，外圈只保留 60 格刻度环（主刻度 358→380、次刻度 370→380，共 12 条主刻度 48 条次刻度全显）。
 - 页点高亮仍指示当前页。
+
+## 1.2.9–1.2.11 联网检测、圆屏标题、圆形图标
+
+- 扫码头无网络时提示「未连接网络」，并出现「打开 Wi-Fi 设置」按钮（`Settings.ACTION_WIFI_SETTINGS`）。
+- 扫码页轮询每 600ms 同时重查本机地址；从系统设置返回时 `MainActivity.onResume` 立刻调 `SettingsOverlay.onHostResume()` 重查，连上 Wi-Fi 后无需重进页面即显示二维码。
+- 设置页标题居中并下移到顶部留白 12.5%，避开 800 圆屏顶部收窄区；关闭按钮框内靠右。
+- 启动图标改为圆形底盘（透明圆角），匹配本机圆形图标风格。
+- 本机 Launcher3 有卸载后残留旧图标条目的问题：首次安装前需用桌面「卸载」拖走旧条目再装，否则桌面会出现两个 Orbit。

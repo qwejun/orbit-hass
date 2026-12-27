@@ -1,6 +1,8 @@
 package com.orbit.hass.ui
 
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -61,6 +63,9 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
     private lateinit var pageScan: LinearLayout
     private lateinit var pageConfig: LinearLayout
     private lateinit var connInfo: TextView
+    private lateinit var wifiBtn: TextView
+    private var shownQrUrl: String? = null
+    private var shownWebText: String? = null
     private var scanPollJob: Job? = null
     private var scanBase: String = ""
     private var scanToken: String = ""
@@ -89,7 +94,8 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         val dm = activity.resources.displayMetrics
         val minDim = min(dm.widthPixels, dm.heightPixels).toFloat()
         val cardW = min(dpf(520f), minDim * 0.68f).toInt().coerceAtLeast(dp(240))
-        val topPad = (minDim * 0.075f).toInt()
+        // 圆屏顶部弦宽收窄，顶部留白要大一点，否则标题/关闭会被圆边裁掉
+        val topPad = (minDim * 0.125f).toInt()
 
         val scroll = ScrollView(activity).apply {
             isFillViewport = true
@@ -116,23 +122,25 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         )
 
         // Header
-        val headerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val headerRow = FrameLayout(activity).apply {
+            minimumHeight = dp(45)
         }
         titleView = TextView(activity).apply {
-            text = "Orbit 设置"
+            text = "Orbit"
+            gravity = Gravity.CENTER
             setTextColor(0xFFF2F7FC.toInt())
             textSize = 21f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
-        headerRow.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(titleView)
         closeBtn = TextView(activity).apply {
             text = "关闭"
             setTextColor(0xFF3BA7FF.toInt())
             textSize = 14f
-            setPadding(dp(12), dp(8), dp(4), dp(8))
+            setPadding(dp(10), dp(8), dp(2), dp(8))
             isClickable = true
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
             setOnClickListener { hide() }
         }
         headerRow.addView(closeBtn)
@@ -140,12 +148,13 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
 
         val subtitle = TextView(activity).apply {
             text = "Home Assistant 中控"
+            gravity = Gravity.CENTER
             setTextColor(0xFF6F7D8C.toInt())
             textSize = 12f
         }
         card.addView(subtitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(4)
-            bottomMargin = dp(16)
+            topMargin = dp(2)
+            bottomMargin = dp(14)
         })
 
         // ---------------------------------------------------------------- page 2: QR scan
@@ -184,6 +193,17 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         webCard.addView(webStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         pageScan.addView(webCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(2)
+        })
+        wifiBtn = button("打开 Wi-Fi 设置", false) {
+            try {
+                activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            } catch (e: Exception) {
+                Toast.makeText(activity, "打不开系统设置", Toast.LENGTH_SHORT).show()
+            }
+        }
+        wifiBtn.visibility = View.GONE
+        pageScan.addView(wifiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
         })
         val skipBtn = button("跳过", false) { hide() }
         pageScan.addView(skipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -302,7 +322,6 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
     private fun viewScan() {
         pageConfig.visibility = View.GONE
         pageScan.visibility = View.VISIBLE
-        titleView.text = "Orbit"
         closeBtn.visibility = View.GONE
         scrollView.scrollTo(0, 0)
         refreshWebServer()
@@ -318,7 +337,6 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         refreshConnInfo()
         pageScan.visibility = View.GONE
         pageConfig.visibility = View.VISIBLE
-        titleView.text = "Orbit 配置"
         closeBtn.visibility = View.VISIBLE
         scrollView.scrollTo(0, 0)
     }
@@ -357,6 +375,8 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
                     viewConfig()
                     return@launch
                 }
+                // 网络可能在设置页里开关/切 Wi-Fi，回到扫码页持续重查地址
+                refreshWebServer()
             }
         }
     }
@@ -373,24 +393,35 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
             val ips = WebConfigServer.localIps()
             val sb = StringBuilder()
             if (ips.isEmpty()) {
-                sb.append("未连接局域网")
+                sb.append("未连接网络")
+                wifiBtn.visibility = View.VISIBLE
                 qrView.visibility = View.GONE
+                shownQrUrl = null
                 qrView.setContent(null)
             } else {
                 val primary = ips[0]
                 val url = "http://$primary:$p"
                 sb.append("配对码 ").append(webServer.pin).append("\n").append(url)
-                if (ips.size > 1) {
-                }
+                wifiBtn.visibility = View.GONE
                 qrView.visibility = View.VISIBLE
-                qrView.setContent("$url/?k=${webServer.pin}")
+                if (shownQrUrl != url) {
+                    shownQrUrl = url
+                    qrView.setContent("$url/?k=${webServer.pin}")
+                }
             }
             webStatus.setTextColor(0xFF9FC0E0.toInt())
-            webStatus.text = sb.toString().trimEnd()
+            val text = sb.toString().trimEnd()
+            if (shownWebText != text) {
+                shownWebText = text
+                webStatus.text = text
+            }
         } else {
             qrView.visibility = View.GONE
+            shownQrUrl = null
             qrView.setContent(null)
+            wifiBtn.visibility = View.GONE
             webStatus.setTextColor(0xFFFF8B7A.toInt())
+            shownWebText = "服务启动失败"
             webStatus.text = "服务启动失败"
         }
     }
@@ -518,6 +549,11 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         if (repo.isConfigured) viewConfig() else viewScan()
         root.visibility = View.VISIBLE
         isShowing = true
+    }
+
+    /** 从系统 Wi-Fi 设置返回时立刻重查本机地址，不等下一次轮询。 */
+    fun onHostResume() {
+        if (isShowing && ::pageScan.isInitialized && pageScan.visibility == View.VISIBLE) refreshWebServer()
     }
 
     fun hide() {

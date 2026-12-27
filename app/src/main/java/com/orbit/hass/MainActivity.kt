@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
         super.onResume()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
+        if (::overlay.isInitialized) overlay.onHostResume()
     }
 
     override fun onPause() {
