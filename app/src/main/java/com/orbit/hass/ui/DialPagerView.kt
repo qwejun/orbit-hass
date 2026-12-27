@@ -1006,13 +1006,12 @@ class DialPagerView @JvmOverloads constructor(
         val mode = climate?.state ?: "off"
         val offline = item != null && (climate == null || climate.state == "unavailable" || climate.state == "unknown")
         val target = climate?.attrNumber("temperature")
-        val kindName = if (blanket) "水暖毯" else "空调"
 
         drawHubBase(canvas)
 
         // 顶部设备指示点（多台时显示）：去掉箭头按钮，改为圆内左右滑动切换，点指示点也可直达
         if (items.size > 1) {
-            val dotY = cy - dm(102f)
+            val dotY = cy - dm(106f)
             val d = dm(6.2f)
             val onW = dm(18f)
             val gap = dm(7f)
@@ -1032,54 +1031,61 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
-        // 标题：类型 · 设备名（过长省略）
-        setText(dm(14f), C.TEXT2, 0.15f)
-        val title = if (item == null) "温控 · 未绑定" else "$kindName · ${climate?.friendlyName ?: item.id}"
-        drawEllipsizedCentered(canvas, title, cy - dm(66f), dm(250f))
+        // 标题只显示设备名：类型与序号在顶部胶囊，不再拼「空调 · 空调2 空调」
+        setText(dm(14.5f), C.TEXT2, 0.06f)
+        val title = if (item == null) "温控 · 未绑定" else (climate?.friendlyName?.takeIf { it.isNotBlank() } ?: item.id)
+        drawEllipsizedCentered(canvas, title, cy - dm(70f), dm(236f))
 
-        if (item == null) {
+        val t = if (item != null && !offline) target else null
+        if (t != null) {
+            // 大号数字是设定温度，标注「目标温度」，与下方「当前」小字区分
+            setText(dm(11.5f), C.TEXT3, 0.16f)
+            drawCentered(canvas, "目标温度", cx, cy - dm(40f), dm(180f))
+            val num = fmtTemp(t)
+            val unit = "°C"
+            setText(dm(68f), C.TEXT, 0f, 3)
+            val wNum = textPaint.measureText(num)
+            setText(dm(24f), 0xFF9FB0C2.toInt())
+            val wUnit = textPaint.measureText(unit)
+            val gap = dm(4f)
+            val startX = cx - (wNum + gap + wUnit) / 2f
+            val baseline = cy + dm(20f)
+            setText(dm(68f), C.TEXT, 0f, 3)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(num, startX, baseline, textPaint)
+            setText(dm(24f), 0xFF9FB0C2.toInt())
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(unit, startX + wNum + gap, baseline, textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        } else if (item == null) {
             setText(dm(40f), C.TEXT3, 0f, 2)
             drawCentered(canvas, "未绑定", cx, cy + dm(8f), dm(250f))
         } else if (offline) {
             setText(dm(46f), C.TEXT3, 0f, 2)
             drawCentered(canvas, if (climate == null) "不可用" else "离线", cx, cy + dm(8f), dm(250f))
-        } else if (target == null) {
+        } else {
             setText(dm(50f), C.TEXT, 0f, 3)
             drawCentered(canvas, "--", cx, cy + dm(6f), dm(250f))
-        } else {
-            val num = fmtTemp(target)
-            val unit = "°C"
-            setText(dm(85f), C.TEXT, 0f, 3)
-            val wNum = textPaint.measureText(num)
-            setText(dm(28f), 0xFF9FB0C2.toInt())
-            val wUnit = textPaint.measureText(unit)
-            val gap = dm(4f)
-            val startX = cx - (wNum + gap + wUnit) / 2f
-            setText(dm(85f), C.TEXT, 0f, 3)
-            textPaint.textAlign = Paint.Align.LEFT
-            canvas.drawText(num, startX, cy + dm(10f), textPaint)
-            setText(dm(28f), 0xFF9FB0C2.toInt())
-            textPaint.textAlign = Paint.Align.LEFT
-            canvas.drawText(unit, startX + wNum + gap, cy + dm(10f), textPaint)
-            textPaint.textAlign = Paint.Align.CENTER
         }
 
-        drawDivider(canvas, cy + dm(40f))
-        if (item == null) {
-            drawEnvRow(canvas, "房间温控", "未绑定", cy + dm(64f))
-        } else if (blanket) {
-            if (offline) {
-                drawEnvRow(canvas, "当前 --", "预设 --", cy + dm(64f))
-            } else {
+        drawDivider(canvas, cy + dm(44f))
+        // 次要信息用小字，不跟目标温度抢视觉
+        val sub = when {
+            item == null -> "未绑定"
+            offline -> "设备不可用"
+            blanket -> {
                 val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: "--"
                 val preset = climate?.attrString("preset_mode")?.takeIf { it.isNotBlank() } ?: "—"
-                drawEnvRow(canvas, "当前 $cur", "预设 $preset", cy + dm(64f))
+                "当前 $cur · 预设 $preset"
             }
-        } else {
-            val cur = if (offline) "--" else (climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: tempText(states, b))
-            val hum = if (offline) "--" else (climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b))
-            drawEnvRow(canvas, "室温 $cur", "湿度 $hum", cy + dm(64f))
+            else -> {
+                val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: tempText(states, b)
+                val hum = climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b)
+                "当前 $cur · 湿度 $hum"
+            }
         }
+        setText(dm(12.8f), 0xFF8FA1B4.toInt(), 0.02f)
+        drawCentered(canvas, sub, cx, cy + dm(68f), dm(216f))
 
         val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
@@ -1321,12 +1327,8 @@ class DialPagerView @JvmOverloads constructor(
                 val idx = climateIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                 val cur = items.getOrNull(idx)
                 val c = cur?.id?.let { states[it] }
-                val blanket = cur != null && (c?.let { EntityBindings.isBlanket(it) } ?: cur.blanket)
-                val kind = if (blanket) "水暖毯" else "空调"
-                val kindOf = { x: ClimateItem -> states[x.id]?.let { EntityBindings.isBlanket(it) } ?: x.blanket }
-                val total = items.count { kindOf(it) == blanket }
-                val rank = items.take(idx + 1).count { kindOf(it) == blanket }
-                val label = if (items.size > 1) "$kind $rank/$total" else kind
+                // 胶囊只放通用序号与状态，设备类型/名字交给中心标题，避免「空调」重复多次
+                val label = if (items.size > 1) "温控 ${idx + 1}/${items.size}" else "温控"
                 val status = when {
                     cur == null -> "未绑定"
                     c == null || c.state == "unavailable" || c.state == "unknown" -> "离线"
