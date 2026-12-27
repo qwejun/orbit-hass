@@ -127,6 +127,112 @@
   .seg { display: inline-flex; gap: 4px; padding: 4px; margin-top: 16px; border-radius: 12px; background: #0b121b; border: 1px solid var(--line); }
   .seg-btn { border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; padding: 8px 16px; border-radius: 9px; cursor: pointer; }
   .seg-btn.active { background: #1b2c42; color: var(--text); }
+
+    .device-row{display:flex;gap:6px;align-items:center;padding:10px 0;border-bottom:1px solid #283546}
+    .device-row span{cursor:pointer;flex:1;min-width:0;overflow-wrap:anywhere;color:#d9eafa}
+    .device-row small{display:block;color:#93abc3}
+    .device-row button{width:auto;flex:none;min-width:42px;height:40px;padding:0 10px;background:#183651;color:#9ddaff;border-radius:12px}
+    .device-row{flex-wrap:wrap}
+    .device-row .alias{flex-basis:100%;height:42px;margin:0;font-size:15px}
+    #moreDevices[hidden]{display:none}
+    .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    #homeGrid button,.homeTools button{background:#192635;border:1px solid #385575;border-radius:14px;
+      color:#deeffc;min-height:46px;padding:8px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:inherit;font-size:14px}
+    #homeGrid button[aria-pressed=true],.device-row button.place{background:#8de3f6;color:#071421}
+    .homeTools{display:flex;gap:8px;margin-bottom:12px}
+    .homeTools button{flex:1;font-size:13px;color:#9ddaff}
+    .homeTools [hidden],#deviceArea[hidden]{display:none}
+    #deviceArea,#deviceType{margin:0 0 8px;min-width:0}
+    #deviceArea[hidden]+select{grid-column:1/-1}
+    #matches{max-height:285px;overflow:auto}
+    #moreDevices{width:100%;margin-top:8px}
+    #deviceCount{display:block;color:#a9bdd0;margin:10px 0;font-size:13px}
+    #library[hidden]{display:none}
+    #finish{width:100%;margin-top:18px}
+    @media (min-width:881px){.grid .card:last-child{grid-column:1/-1}}
+    @media (max-width:560px){.card{padding:16px 14px}.device-row button{padding:0 8px}}
+    .card p,#pinCount{font-size:13px;color:#a9bdd0;line-height:1.6}
+  .dial{max-width:460px;container-type:inline-size;margin:14px auto;aspect-ratio:1}
+.face{position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;background:radial-gradient(circle at 50% 35%,#1b2b3d,#0e131a 62%,#070a0e);box-shadow:0 12px 25px #05091180,inset 0 0 0 2px #314357}
+.face:before{content:"";position:absolute;inset:2%;border-radius:50%;background:repeating-conic-gradient(#4c617880 0 .25deg,transparent .25deg 6deg);mask:radial-gradient(circle,transparent 67%,black 67%)}
+#demoRoom,.nav{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;text-align:center}
+#demoRoom{top:8.5%;font-size:2.5cqw;line-height:5.5cqw;max-width:48%;text-overflow:ellipsis;overflow:hidden;border-radius:5cqw;background:#ffffff0e;padding:0 2.5cqw}
+#demoRoom:before{content:"";display:inline-block;background:#5fd68b;width:1.2cqw;height:1.2cqw;border-radius:50%;margin-right:1cqw}
+.nav{color:#697b90;letter-spacing:.8cqw;font-size:2.6cqw;bottom:6%}.nav span{color:#63caff}
+#demoItems{position:absolute;inset:20.4%;display:grid;grid-template:29.39% 29.39%/29.39% 29.39%;align-content:space-between;justify-content:space-between}
+.face button{cursor:pointer;border:none;font:inherit}
+.face .tile{background:#ffffff0b;color:#aeb9c6;border-radius:50%;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:inset 0 0 0 1px #ffffff14;min-width:0}
+.tile span{max-width:81%;display:block}
+.tile i{font-style:normal;line-height:4.55cqw;font-size:4cqw;display:block;width:4.55cqw;height:4.55cqw;margin-bottom:.32cqw}
+.tile svg{display:block;width:100%}
+.tile strong,.tile b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:2.9cqw}
+.tile strong{font-size:2.18cqw;font-weight:500}.tile b{font-size:1.92cqw;font-weight:500}
+.face .tile.on{color:#76df9c;background:radial-gradient(ellipse at 50% 26%,#234437,#ffffff04);box-shadow:inset 0 0 0 1px currentColor,0 0 4cqw #5fd68b20}
+.face .tile.on strong{color:#f0f5fa}
+.face .tile.on.light{color:#ffdf7a;background:radial-gradient(circle at 50% 31%,#86561b,#503615 47%,#261f19);box-shadow:inset 0 0 0 1px #ffca61,0 0 5cqw #ffbb342b}
+.face .tile.on.climate{color:#7ce7ff;background:radial-gradient(ellipse at 50% 26%,#233c50,#ffffff03);box-shadow:inset 0 0 0 1px #5cc8ff,0 0 4cqw #5cc8ff22}
+.tile:active{transform:scale(.96)}
+#demoHub{display:flex;position:absolute;inset:32%;border-radius:50%;background:radial-gradient(circle at 50% 32%,#2c415b,#141b25 80%);color:#93a3b4;flex-direction:column;justify-content:center;font-size:2.05cqw;align-items:center;padding:0;box-shadow:inset 0 0 0 1px #ffffff12,0 0 12cqw #5a96ff15}
+#demoHub time{font:300 9cqw/1.19 'Segoe UI',sans-serif;color:#f2f7fc;letter-spacing:.04cqw}
+#demoHub strong{font-size:1.95cqw;letter-spacing:.42cqw;font-weight:400;max-width:78%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#demoHub span:last-child{margin-top:1.45cqw;position:relative}
+#demoHub span:last-child:before{position:absolute;content:'';height:1px;width:9cqw;left:50%;transform:translateX(-50%);background:#ffffff1a;top:-.75cqw}
+#demoHub b{font-size:2.7cqw;color:#e9f1f9;font-weight:500}
+#demoRoom{font-size:2cqw;line-height:4.15cqw;top:9.25%;background:#ffffff0d;box-shadow:inset 0 0 0 1px #ffffff14}
+.chev{position:absolute;top:48.1%;left:6.35%;background:#ffffff0d;color:#aeb9c6;font:3cqw/3.8cqw sans-serif;width:3.8cqw;text-align:center;border-radius:50%}
+.chev.right{left:auto;right:6.35%}
+.face .nav{bottom:7.7%;font-size:1.6cqw;line-height:1.6cqw;color:#ffffff48}
+.face .nav span{display:inline-block;width:2.7cqw;height:.9cqw;border-radius:1cqw;background:#3ba7ff}
+
+#studio{grid-column:1/-1;background:radial-gradient(ellipse at 25% 53%,#142338 0,transparent 53%),#0b121c}
+#studio [hidden]{display:none!important}
+#studio button{cursor:pointer;color:var(--text)}
+#studio button:disabled{opacity:.35;cursor:default}
+#studio .bar{display:flex;align-items:center;gap:8px}
+#studio .bar h2{margin:0;color:#d7e8fa;letter-spacing:.08em}
+#studio .bar button,#insertDial{border:1px solid #293b52;background:#111e2e;border-radius:16px;padding:7px 12px;font:inherit;font-size:13px}
+#studio .bar button:hover,#studio .bar #addDial,#insertDial{color:#88d7ff;border-color:#265a80;background:#112b41}
+#dialCount{font-size:12px;color:var(--muted);margin-right:auto}
+#newDial{display:grid;grid-template-columns:1fr 1.3fr auto;gap:10px;margin-top:18px}
+#strip{display:flex;gap:6px;overflow:auto;padding:16px 0;border-bottom:1px solid var(--line);scrollbar-width:thin;scrollbar-color:#24394e transparent}
+#strip button{background:none;border:0;padding:5px 0;flex:none;width:93px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#strip .mini{width:63px;height:63px;margin:0 auto 10px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 1px #47607975;background:radial-gradient(circle at 50% 30%,#22364e,#0a111e 80%);color:#9bb4cd;position:relative;touch-action:none}
+#strip .mini svg{width:29px}
+#strip [aria-pressed="true"] .mini{color:#9be8ff;outline:2px solid #54bfff;outline-offset:3px;box-shadow:0 0 17px #329dfa42,inset 0 0 20px #20679c70}
+#strip [aria-pressed="true"]{color:#8ed6ff}
+.workbench{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:4%;align-items:center;padding:9px 2% 0}
+#inspector .bar h2{margin-right:auto}
+#studio #removeDial{color:#ffa195}
+#dialNote,#dialHelp{font-size:13px;line-height:1.8;color:#99adc5;min-height:24px}
+#dialNote{text-align:center}
+#studioSave{width:100%;margin:6px 0}
+#dialSlots label{min-width:0;margin-bottom:0}
+#dialSlots select{margin-top:6px}
+#studio #demoHub strong{font-size:4.35cqw;color:#e9f4ff;font-weight:550;letter-spacing:.08em}
+#studio #hubState{font-size:2.65cqw;color:#9ddaff;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:80%}
+#studio #hubState:before{display:none}
+#studio .face .chev{font-size:3.2cqw;padding:0}
+#studio .tile strong{font-size:2.45cqw}
+#studio .tile b{font-size:2.16cqw}
+#studio .tile,#studio .mini{user-select:none;touch-action:none;cursor:grab;-webkit-touch-callout:none}
+#studio .tile:focus-visible,#studio .target,#studio .tile.target,#studio .target .mini{outline:2px solid #8bddff;outline-offset:2px}
+#studio .dragging{opacity:.58;cursor:grabbing}
+#studio .tile.hold{animation:hold .55s ease-in forwards}
+@keyframes hold{to{box-shadow:0 0 6cqw #3aafff7a,inset 0 0 0 .6cqw #60cfff}}
+#studio #clockFace,#fnPanel{position:absolute;inset:4%;background:radial-gradient(circle at 50% 30%,#152b42,#080e16 75%);border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2cqw}
+#clockFace:before{content:"";position:absolute;inset:1%;border-radius:50%;background:conic-gradient(transparent 66%,#277dd7 92%,#89efff 100%);mask:radial-gradient(circle,transparent 68.8%,black 69%,black 70%,transparent 70.4%);transform:rotate(var(--seconds))}
+#clockTime{font:300 18cqw/1.1 "Segoe UI",sans-serif;color:#ecf8ff;font-variant-numeric:tabular-nums;text-shadow:0 0 10cqw #3aaeff36}
+#clockDate{font-size:3.4cqw;letter-spacing:.2em;color:#91c8eb}
+#fnPanel{font-size:3.4cqw;z-index:3}
+#fnList{width:64%;height:52%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#studio #fnPanel button{width:100%;background:transparent;font-size:3.35cqw;padding:2.7cqw 0;border-bottom:1px solid #26394d}
+#studio #fnPanel button:hover{background:#19344a}
+#studio #fnPanel #cancelFn{width:40%;border:0;color:#70cfff}
+#face{touch-action:pan-y;user-select:none}
+#studio .face.clock>*:not(#clockFace){display:none}
+#studio .face .nav{display:flex;gap:1cqw;align-items:center;max-width:43%}
+#studio .nav i{width:.94cqw;height:.94cqw;background:#586779;border-radius:1cqw}
+@media(max-width:760px){.workbench{display:block;padding:0}#inspector{margin-top:20px}#studio{padding:15px 12px}#strip button{width:80px}#studio .bar button{padding:7px 9px}#newDial{grid-template-columns:minmax(0,1fr) auto}#dialSearch{grid-column:1/-1}}
 </style>
 </head>
 <body>
@@ -140,6 +246,41 @@
   </header>
 
   <div class="grid">
+    <section id="studio" class="card" hidden>
+      <div class="bar"><h2>我的表盘</h2><span id="dialCount"></span>
+        <button id="addDial" type="button">＋ 添加设备</button>
+      </div>
+      <div id="newDial" hidden>
+        <input type="search" id="dialSearch" placeholder="搜索房间、设备名或实体 ID" aria-label="查找表盘设备">
+        <select id="dialSource" aria-label="选择设备或恢复系统页"></select>
+        <button id="insertDial" type="button">添加表盘</button>
+      </div>
+      <div id="strip" aria-label="拖动表盘排序"></div>
+      <div class="workbench">
+        <div>
+          <div class="dial"><div id="face" class="face">
+            <div id="demoRoom"></div><div id="demoItems"></div>
+            <div id="demoHub"><strong id="hubRoom"></strong><span id="hubState"></span></div>
+            <button class="chev" id="prevDial" aria-label="上一页">‹</button>
+            <button class="chev right" id="nextDial" aria-label="下一页">›</button>
+            <div class="nav" id="pageDots"></div>
+            <button id="clockFace" hidden><time id="clockTime"></time><span id="clockDate"></span></button>
+            <div id="fnPanel" hidden><strong>更换功能</strong><div id="fnList"></div><button id="cancelFn">返回</button></div>
+          </div></div>
+          <div id="dialNote" aria-live="polite"></div>
+        </div>
+        <div id="inspector">
+          <div class="bar"><h2 id="dialKind"></h2><button id="undoDial" hidden>撤销删除</button>
+          <button id="earlier" aria-label="表盘前移">←</button><button id="later" aria-label="表盘后移">→</button>
+          <button id="removeDial">删除</button></div>
+          <label for="dialTitle">显示名称</label><input id="dialTitle" maxlength="16" autocomplete="off">
+          <div id="dialSlots" class="pair"></div>
+          <p id="dialHelp"></p>
+          <button id="studioSave" class="btn primary" type="button">保存到圆屏</button>
+        </div>
+      </div>
+    </section>
+
     <section class="card">
       <h2>连接设备</h2>
 
@@ -177,7 +318,7 @@
         </div>
       </div>
 
-      <label for="room">房间名称</label>
+      <label for="room">圆屏标题（不改变 HA 区域）</label>
       <input id="room" maxlength="16" autocomplete="off" placeholder="客厅">
 
       <div class="actions">
@@ -190,13 +331,50 @@
     </section>
 
     <section class="card">
-      <h2>实体绑定</h2>
+      <h2>常用总览与待机</h2>
+        <p>连接后可按房间和类型查找，点设备名设置圆屏简称。留空可恢复原名。首页轻点灯或开关可切换，长按圆形按钮查看详情。已开且支持调光的灯可上下滑调亮度，表盘顺序可在上方调整。完成后点「保存」，不会改动 HA 中的名称。</p>
+        <div id="library" hidden>
+          <label for="standby">无操作后进入时钟待机页</label>
+          <select id="standby">
+            <option value="30">30 秒</option><option value="60" selected>1 分钟（默认）</option>
+            <option value="180">3 分钟</option><option value="300">5 分钟</option>
+            <option value="0">关闭自动待机</option>
+          </select>
+          <p class="hint">轻触时钟回首页。扫码配置期间不会自动待机。</p>
+          <div class="pair" id="homeGrid">
+            <button type="button" id="home0"></button><button type="button" id="home1"></button>
+            <button type="button" id="home2"></button><button type="button" id="home3"></button>
+          </div>
+          <p id="homeHint" aria-live="polite"></p>
+          <div class="homeTools">
+            <button id="clearHome" type="button" hidden>清空此位置</button>
+            <button id="autoHome" type="button" hidden>恢复跟随收藏</button>
+          </div>
+          <div class="pair">
+            <select id="deviceArea" aria-label="房间" hidden></select>
+            <select id="deviceType" aria-label="设备类型"></select>
+          </div>
+          <input id="findDevice" type="search" placeholder="搜索房间、简称、原名或实体 ID" aria-label="搜索设备">
+          <span id="deviceCount" aria-live="polite"></span>
+          <div id="matches"></div>
+          <button type="button" class="btn" id="moreDevices" hidden>显示更多</button>
+          <h3 id="pinCount">我的收藏</h3>
+          <div id="pinned"></div>
+        </div>
+      </section>
+      <section class="card">
+        <h2>系统页快捷位</h2><p>留空表示不绑定。只有下面选中的灯参与全开和全关。</p>
       <div class="slots" id="slots">
         <div class="slot"><label><span class="dot"></span>灯光 1</label><select id="light0" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>灯光 2</label><select id="light1" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>灯光 3</label><select id="light2" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>灯光 4</label><select id="light3" disabled></select></div>
-        <div class="slot"><label><span class="dot"></span>空调</label><select id="climate" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 1</label><select id="climate" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 2</label><select id="climate1" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 3</label><select id="climate2" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 4</label><select id="climate3" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 5</label><select id="blanket0" disabled></select></div>
+        <div class="slot"><label><span class="dot"></span>温控 6</label><select id="blanket1" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>窗帘</label><select id="cover" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>音箱</label><select id="mediaPlayer" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>场景 1</label><select id="scene0" disabled></select></div>
@@ -208,6 +386,7 @@
         <div class="slot"><label><span class="dot"></span>CO₂ 传感器</label><select id="co2Sensor" disabled></select></div>
         <div class="slot wide"><label><span class="dot"></span>光照传感器</label><select id="luxSensor" disabled></select></div>
       </div>
+      <button class="btn primary" id="finish" type="button" disabled>保存到圆屏</button>
     </section>
   </div>
 
@@ -226,9 +405,10 @@
   }
 
   function setProbeUi(enabled) {
-    var ids = ['light0','light1','light2','light3','climate','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor'];
+    var ids = ['light0','light1','light2','light3','climate','climate1','climate2','climate3','blanket0','blanket1','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor'];
     ids.forEach(function (id) { el(id).disabled = !enabled; });
-    el('btnSave').disabled = !enabled;
+    el('finish').disabled = el('btnSave').disabled = !enabled;
+    el('studio').hidden = el('library').hidden = !enabled;
   }
 
   function fillSelect(sel, domain, current) {
@@ -239,14 +419,14 @@
       op.textContent = text;
       sel.appendChild(op);
     };
-    fill('', '自动匹配');
+    fill('', '不绑定');
     if (state.probe && state.probe.states) {
       var list = state.probe.states.filter(function (s) { return s.domain === domain; });
       list.sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh'); });
       var seen = false;
       list.forEach(function (s) {
         var suffix = domain === 'sensor' && s.state ? '  (' + s.state + ')' : '';
-        fill(s.entityId, s.name + ' · ' + s.entityId + suffix);
+        fill(s.entityId, (aliases[s.entityId] || s.name) + ' · ' + s.entityId + suffix);
         if (s.entityId === current) seen = true;
       });
       if (current && !seen) fill(current, '已保存 · ' + current);
@@ -254,14 +434,538 @@
     sel.value = current || '';
   }
 
+  var aliases = Object.create(null), limit = 40;
+  var favorites = [], extraClimate = [], devices = Object.create(null);
+  var home = null, position = -1;
+  var dialIcons = {
+  "power": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v9\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M6.3 6.3a8 8 0 1 0 11.4 0\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "ac": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2v20M4.2 6.6l15.6 8.8M19.8 6.6 4.2 15.4\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M9.4 3.4 12 5.6l2.6-2.2M9.4 20.6 12 18.4l2.6 2.2\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "fan": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 8h11a3 3 0 1 0-3-3\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M3 12h15a3 3 0 1 1-3 3\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M3 16h7\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "light": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2a7 7 0 0 0-4 12.74V17h8v-2.26A7 7 0 0 0 12 2z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M9.5 20.5h5\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "light_on": "<svg viewBox=\"0 0 32 32\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M16,7 a8,8 0,0 0,-5,14.25 L11.8,24 H20.2 L21,21.25 A8,8 0,0 0,16,7 Z\" fill=\"currentColor\"/><path d=\"M13,27 H19 M14.8,30 H17.2 M16,1.5 V4 M3,15 H5 M27,15 H29 M5.8,5 L8,7.2 M24,7.2 L26.2,5 M5.8,24 L8,21.8 M24,21.8 L26.2,24\" stroke=\"currentColor\" stroke-width=\"2.2\"/></svg>",
+  "speaker": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8.5 3h7A2.5 2.5 0 0 1 18 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 18.5v-13A2.5 2.5 0 0 1 8.5 3z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M14.9 14.5a2.9 2.9 0 1 1-5.8 0 2.9 2.9 0 0 1 5.8 0z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M12 7.7h.01\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "curtain": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 4h18\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M6.6 4v16c2.2-1.6 3.6-5 4-10V4\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M17.4 4v16c-2.2-1.6-3.6-5-4-10V4\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "home": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 10.6 12 3l9 7.6\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M5.8 9.6V21h12.4V9.6\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M10 21v-5.8h4V21\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "heat": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "sleep": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20.6 14.6A8.6 8.6 0 1 1 9.4 3.4a7 7 0 0 0 11.2 11.2z\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "vol": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 10v4h4l5 4V6L8 10z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M17 9.5a4 4 0 0 1 0 5\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "prev": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 5v14L8 12z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M5 5v14\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "next": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 5v14l11-7z\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M19 5v14\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "play": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14l11-7z\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
+  "pause": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14M16 5v14\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>"
+};
+  var templates = {home:'常用总览',lights:'灯光',climate:'温控',media:'音箱',environment:'环境',clock:'时钟'};
+  var glyphs = {home:'home',lights:'light',climate:'ac',media:'speaker',media_player:'speaker',
+    environment:'heat',clock:'sleep',switch:'power',cover:'curtain',temperature:'heat',mode:'ac',speed:'fan',
+    swing:'fan',oscillate:'fan',preset:'sleep',media_play:'play',media_pause:'pause',media_previous_track:'prev',
+    media_next_track:'next',volume_up:'vol',volume_down:'vol'};
+  var positions = ['左上','右上','左下','右下'];
+  var pages = [], current = 0, removed = null, deviceGroups = Object.create(null);
+  function makePage(kind,id) {
+    var p = {kind:kind, entity:id || '', title:'', order:[0,1,2,3], slots:[null,null,null,null]};
+    if (id) {
+      var options = functionsFor(p);
+      var controls = options.filter(function(f){return !f.key.endsWith('#status');});
+      (controls.length ? controls : options).slice(0,4).forEach(function(f,i){p.slots[i]=f.key;});
+    }
+    return p;
+  }
+  function loadPages(b) {
+    deviceGroups = Object.create(null);
+    Object.values(devices).forEach(function(d) {
+      var key = d.group || d.entityId;
+      (deviceGroups[key] || (deviceGroups[key] = [])).push(d);
+    });
+    pages = b.pages && b.pages.length ? JSON.parse(JSON.stringify(b.pages)) :
+      Object.keys(templates).map(function(k){return makePage(k);});
+    current = Math.max(0,pages.findIndex(function(p){return p.kind !== 'clock';}));
+    removed = null;
+  }
+  function functionsFor(p) {
+    var d = devices[p.entity];
+    if (!d) return [];
+    var list = (d.functions || []).slice();
+    (deviceGroups[d.group || d.entityId] || []).forEach(function(s) {
+      if (s !== d) (s.functions || []).forEach(function(f){
+        list.push(Object.assign({},f,{label:displayName(s.entityId)+' · '+f.label}));
+      });
+    });
+    return list;
+  }
+  function displayName(id) {return aliases[id] || (devices[id] || {}).name || id || '留空';}
+  function pageName(p) {return p.title || (p.entity ? displayName(p.entity) : templates[p.kind]);}
+  function pageGroup(id) {return (devices[id] || {}).group || id;}
+  function used(kind,id) {
+    return pages.some(function(p){return p.kind === kind && (!id || pageGroup(p.entity) === pageGroup(id));});
+  }
+  function addPage(kind,id) {
+    if (used(kind,id) || (kind==='device' ? !devices[id] : !templates[kind])) return false;
+    pages.push(makePage(kind,id));
+    current = pages.length - 1;
+    return true;
+  }
+  function movePage(from,to) {
+    if (!pages[from] || !pages[to]) return;
+    pages.splice(to,0,pages.splice(from,1)[0]);
+    current = to;
+  }
+  function canRemove(i) {return pages.some(function(p,j){return j!==i && p.kind!=='clock';});}
+  function removePage() {
+    if (!canRemove(current)) return;
+    removed = {index:current,page:pages.splice(current,1)[0]};
+    current = Math.min(current,pages.length-1);
+  }
+  function undoPage() {
+    if (!removed || used(removed.page.kind,removed.page.entity)) return;
+    current = Math.min(removed.index,pages.length);
+    pages.splice(current,0,removed.page);
+    removed = null;
+  }
+  function swapTiles(i,j) {
+    var order = pages[current].order;
+    if (order[i]==null || order[j]==null) return;
+    var old=order[i]; order[i]=order[j]; order[j]=old;
+  }
+  function setFunction(pos,key) {
+    var p=pages[current], i=p.order[pos];
+    if (p.kind!=='device' || i==null || (key && !functionsFor(p).some(function(f){return f.key===key;}))) return false;
+    var j=key ? p.slots.indexOf(key) : -1;
+    if (j>=0) p.slots[j]=p.slots[i];
+    p.slots[i]=key || null;
+    return true;
+  }
+  function node(tag,parent,text) {
+    var n=document.createElement(tag);
+    if(text!=null) n.textContent=text;
+    parent.appendChild(n);
+    return n;
+  }
+  function glyph(d) {return glyphs[d] || (Object.hasOwnProperty.call(dialIcons,d) ? d : 'home');}
+  function icon(parent,k) {
+    var box=node('i',parent);
+    box.innerHTML=dialIcons[glyph(k)] || dialIcons.home;
+    return box;
+  }
+  function paintSources() {
+    var query=el('dialSearch').value.trim().toLowerCase(), select=el('dialSource');
+    select.textContent='';
+    Object.values(deviceGroups).forEach(function(group){
+      var matches=group.filter(function(d){
+        return [displayName(d.entityId),d.name,d.entityId,d.areaName].join(' ').toLowerCase().includes(query);
+      });
+      if (!matches.length || used('device',matches[0].entityId)) return;
+      var best=matches.sort(function(a,b){return (b.functions||[]).length-(a.functions||[]).length;})[0];
+      node('option',select,(best.areaName ? best.areaName+' · ' : '')+displayName(best.entityId)+'  /  '+best.entityId).value=best.entityId;
+    });
+    Object.keys(templates).forEach(function(k){
+      if(!used(k) && templates[k].includes(query)) node('option',select,'恢复系统页 · '+templates[k]).value=k;
+    });
+    el('insertDial').disabled=!select.options.length;
+    if(!select.options.length) node('option',select,'没有可添加的设备');
+  }
+  function labelState(d) {
+    return d ? ({on:'已开',off:'已关',cool:'制冷',heat:'制热',playing:'播放中',paused:'暂停',unavailable:'离线',unknown:'未知'}[d.state]||d.state) : '未绑定';
+  }
+  function previewTiles(p,b,options) {
+    var list=[];
+    if (p.kind==='device') {
+      list=p.slots.map(function(k){
+        var f=options.find(function(o){return o.key===k;});
+        if (!f) return {label:k?'不可用':'＋',status:'长按选择'};
+        var domain=k.split('.')[0];
+        return Object.assign({},f,{domain:domain,icon:domain==='light'?(f.active?'light_on':'light'):k.split('#')[1]});
+      });
+    } else if (p.kind==='home' || p.kind==='lights') {
+      list=(p.kind==='home' ? homeLayout() : b.lights).map(function(id){
+        var d=devices[id] || {}, active=['on','playing','cool','heat'].includes(d.state);
+        return {label:displayName(id),status:id?labelState(devices[id]):'',active:active,domain:d.domain,icon:id?(active && d.domain==='light'?'light_on':d.domain):''};
+      });
+    } else if(p.kind==='climate') {
+      var ac=devices[b.climates.concat(b.blankets).find(Boolean)]||{};
+      var modes=(ac.modes || []).filter(function(m){return m!=='off';});
+      var preferred=['cool','heat','dry','fan_only'];
+      var sorted=preferred.filter(function(m){return modes.includes(m);}).concat(modes.filter(function(m){return !preferred.includes(m);}));
+      list=sorted.concat(ac.presets||[]).map(function(m){
+        return {label:({cool:'制冷',heat:'制热',dry:'除湿',fan_only:'送风',auto:'自动'})[m]||m,icon:m==='heat'?'heat':'ac',status:m===ac.state?'已选':'模式',active:m===ac.state};
+      });
+    } else if (p.kind==='media') {
+      var playing=(devices[b.mediaPlayer]||{}).state==='playing';
+      list=['上一首',playing?'暂停':'播放','音量','下一首'].map(function(label,i){
+        return {label:label,icon:['prev',playing?'pause':'play','vol','next'][i],active:playing&&i===1,status:labelState(devices[b.mediaPlayer])};
+      });
+    } else if (p.kind==='environment') {
+      list=[b.humiditySensor,b.pm25Sensor,b.co2Sensor,b.luxSensor].map(function(id,i){
+        return {label:['湿度','PM2.5','CO₂','光照'][i],status:labelState(devices[id])};
+      });
+    }
+    return p.order.map(function(i){return list[i]||{label:'—',status:'未绑定'};});
+  }
+  function tickClock() {
+    var now=new Date();
+    el('clockTime').textContent=now.toTimeString().slice(0,5);
+    el('clockDate').textContent=(now.getMonth()+1)+'月'+now.getDate()+'日　周'+'日一二三四五六'[now.getDay()];
+    el('clockFace').style.setProperty('--seconds',now.getSeconds()*6+'deg');
+  }
+  function titleFor(p,b) {return p.title || (p.kind==='home'? b.roomName : pageName(p));}
+  function paintFace() {
+    var p=pages[current], b=collectBindings(), strip=el('strip'), dots=el('pageDots');
+    var left=strip.scrollLeft;
+    strip.textContent=dots.textContent='';
+    pages.forEach(function(page,i){
+      var btn=node('button',strip), title=titleFor(page,b);
+      btn.dataset.page=i;
+      btn.title=title;
+      btn.setAttribute('aria-pressed',String(i===current));
+      var k=page.entity?(devices[page.entity]||{}).domain:page.kind;
+      icon(btn,k).className='mini';
+      btn.appendChild(document.createTextNode(title));
+      btn.onclick=function(){goPage(i);};
+      node(i===current?'span':'i',dots);
+    });
+    strip.scrollLeft=left;
+    var clock=p.kind==='clock';
+    el('face').classList.toggle('clock',clock);
+    el('clockFace').hidden=!clock;
+    el('prevDial').hidden=el('nextDial').hidden=pages.length<2;
+    el('demoRoom').textContent=p.entity || p.kind==='home' ? '已连接' : titleFor(p,b);
+    el('hubRoom').textContent=titleFor(p,b);
+    el('hubState').textContent=p.entity?labelState(devices[p.entity]):({
+      home:'设备库  ›',lights:b.lights.filter(function(id){return devices[id] && devices[id].state==='on';}).length+' 盏已开',
+      climate:displayName(b.climates.concat(b.blankets).find(Boolean)),media:displayName(b.mediaPlayer),
+      environment:labelState(devices[b.tempSensor])
+    })[p.kind]||'';
+    el('demoItems').textContent='';
+    if(clock) {tickClock();return;}
+    previewTiles(p,b,functionsFor(p)).forEach(function(f,i){
+      var btn=node('button',el('demoItems'));
+      btn.dataset.slot=i;
+      btn.className='tile '+(f.domain||'')+(f.active?' on':'');
+      if(f.icon) icon(btn,f.icon);
+      var desc=node('span',btn);
+      node('strong',desc,f.label);
+      node('b',desc,f.status);
+      btn.onclick=function(){
+        if(p.kind==='device') {
+          if (typeof tryDevice==='function') tryDevice(p,i);
+          else showFunctions(i);
+        } else el('dialNote').textContent='拖动两个圆钮换位，下方可配置系统页设备。';
+      };
+    });
+  }
+  function paintEditor() {
+    if (typeof window==='undefined' || !pages.length) return;
+    var p=pages[current], device=p.kind==='device', options=functionsFor(p);
+    el('fnPanel').hidden=true;
+    el('dialCount').textContent=(current+1)+' / '+pages.length;
+    el('earlier').disabled=current===0;
+    el('later').disabled=current===pages.length-1;
+    el('removeDial').disabled=!canRemove(current);
+    el('undoDial').hidden=!removed || used(removed.page.kind,removed.page.entity);
+    el('dialKind').textContent=device?'设备表盘':'系统页 · '+templates[p.kind];
+    el('dialTitle').placeholder=device?displayName(p.entity):templates[p.kind];
+    el('dialTitle').value=p.title;
+    var box=el('dialSlots');
+    box.textContent='';
+    var tiles=previewTiles(p,collectBindings(),options);
+    if (p.kind!=='clock') positions.forEach(function(pos,i){
+      var label=node('label',box,pos), sel=node('select',label);
+      sel.setAttribute('aria-label',pos+'功能');
+      if(device) {
+        var key=p.slots[p.order[i]];
+        node('option',sel,'留空').value='';
+        options.forEach(function(f){node('option',sel,f.label).value=f.key;});
+        if(key && !options.some(function(f){return f.key===key;})) node('option',sel,'暂不可用 · '+key).value=key;
+        sel.value=key || '';
+        sel.onchange=function(){setFunction(i,sel.value);paintEditor();};
+      } else {
+        tiles.forEach(function(t,j){node('option',sel,positions[j]+' · '+t.label).value=j;});
+        sel.value=i;
+        sel.onchange=function(){swapTiles(i,Number(sel.value));paintEditor();};
+      }
+    });
+    el('dialHelp').textContent=device?'每个圆钮对应这台设备的一个功能。长按可更换，选到已占用的功能时两个圆钮会交换。':
+      p.kind==='clock'?'点时钟返回首页。移除此页仍可自动待机，待机时间可在下方调整。':'可在下方配置系统页的设备。想单独控制一台设备，请点「添加设备」。';
+    el('dialNote').textContent='拖动小表盘排序，拖动圆钮换位。首个非时钟页为首页。';
+    if (!el('newDial').hidden) paintSources();
+    paintFace();
+  }
+  function showFunctions(i) {
+    var p=pages[current], list=el('fnList');
+    if(p.kind!=='device') return;
+    list.textContent='';
+    functionsFor(p).concat([{key:null,label:'留空'}]).forEach(function(f){
+      var btn=node('button',list,(p.slots[p.order[i]]===f.key?'✓  ':'')+f.label);
+      btn.onclick=function(){
+        setFunction(i,f.key);
+        paintEditor();
+        el('dialNote').textContent='已更换'+positions[i]+'功能，未发送设备指令。';
+      };
+    });
+    el('fnPanel').hidden=false;
+    list.scrollTop=0;
+  }
+  function goPage(i) {
+    current=(i+pages.length)%pages.length;
+    paintEditor();
+    var strip=el('strip'), item=strip.children[current];
+    if(item.offsetLeft-strip.offsetLeft<strip.scrollLeft || item.offsetLeft-strip.offsetLeft+item.offsetWidth>strip.scrollLeft+strip.clientWidth)
+      strip.scrollLeft=item.offsetLeft-strip.offsetLeft-(strip.clientWidth-item.offsetWidth)/2;
+  }
+  function bindStudio() {
+    el('room').addEventListener('input',function(){if(pages.length)paintFace();});
+    el('addDial').onclick=function(){
+      var form=el('newDial');
+      form.hidden=!form.hidden;
+      if(!form.hidden){el('dialSearch').value='';paintSources();el('dialSearch').focus();}
+    };
+    el('dialSearch').oninput=paintSources;
+    el('insertDial').onclick=function(){
+      var id=el('dialSource').value;
+      if (devices[id]?addPage('device',id):addPage(id)) {el('newDial').hidden=true;goPage(current);}
+    };
+    el('earlier').onclick=function(){movePage(current,current-1);goPage(current);};
+    el('later').onclick=function(){movePage(current,current+1);goPage(current);};
+    el('removeDial').onclick=function(){removePage();goPage(current);};
+    el('undoDial').onclick=function(){undoPage();goPage(current);};
+    el('dialTitle').oninput=function(){pages[current].title=this.value.trim();paintFace();};
+    el('prevDial').onclick=function(){goPage(current-1);};
+    el('nextDial').onclick=function(){goPage(current+1);};
+    el('clockFace').onclick=function(){goPage(pages.findIndex(function(p){return p.kind!=='clock';}));};
+    el('cancelFn').onclick=function(){el('fnPanel').hidden=true;};
+    el('studioSave').onclick=function(){el('finish').click();};
+    window.setInterval(function(){if(!el('clockFace').hidden)tickClock();},1000);
+
+    var drag=null, suppress=false, studio=el('studio');
+    function stopHold() {clearTimeout(drag.timer);drag.start.classList.remove('hold');}
+    function finishDrag(e) {
+      if (!drag || drag.id!==e.pointerId) return;
+      stopHold();
+      var item=drag, target=item.over;
+      drag=null;
+      item.start.classList.remove('dragging');
+      if(target) target.classList.remove('target');
+      if(e.type!=='pointerup' || item.held || !item.moved) return;
+      suppress=true;
+      if(item.type==='swipe'){
+        var dx=e.clientX-item.x;
+        if(Math.abs(dx)>35 && Math.abs(dx)>Math.abs(e.clientY-item.y)) goPage(current+(dx<0?1:-1));
+      } else if(target) {
+        if(item.type==='page') movePage(+item.start.dataset.page,+target.dataset.page);
+        else swapTiles(+item.start.dataset.slot,+target.dataset.slot);
+        goPage(current);
+      }
+    }
+    studio.addEventListener('click',function(e){
+      if(suppress && e.detail){e.preventDefault();e.stopImmediatePropagation();suppress=false;}
+    },true);
+    studio.addEventListener('contextmenu',function(e){if(e.target.closest('.tile,.mini'))e.preventDefault();});
+    studio.addEventListener('pointerdown',function(e){
+      if(!e.isPrimary || e.button!==0 || e.target.closest('#fnPanel'))return;
+      suppress=false;
+      var start=e.target.closest('[data-page],[data-slot],#face');
+      if(!start)return;
+      var type=start.dataset.page!=null?'page':start.dataset.slot!=null?'slot':'swipe';
+      drag={id:e.pointerId,type:type,x:e.clientX,y:e.clientY,start:start};
+      if(type==='slot' && pages[current].kind==='device') {
+        start.classList.add('hold');
+        drag.timer=setTimeout(function(){
+          drag.held=suppress=true;
+          stopHold();
+          showFunctions(+start.dataset.slot);
+        },550);
+      }
+    });
+    studio.addEventListener('pointermove',function(e){
+      if(!drag || drag.id!==e.pointerId || drag.held) return;
+      if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return;
+      stopHold();
+      if(!drag.moved)drag.start.setPointerCapture(e.pointerId);
+      drag.moved=true;
+      if(drag.type==='swipe')return;
+      drag.start.classList.add('dragging');
+      var over=document.elementFromPoint(e.clientX,e.clientY);
+      if(drag.over)drag.over.classList.remove('target');
+      drag.over=over && over.closest('[data-'+drag.type+']');
+      if(drag.over)drag.over.classList.add('target');
+    });
+    window.addEventListener('pointerup',finishDrag);
+    window.addEventListener('pointercancel',finishDrag);
+  }
+  if(typeof window!=='undefined') bindStudio();
+
+  function homeLayout() {
+    var b = collectBindings();
+    var fallback = [b.lights[0], b.climates.concat(b.blankets).filter(Boolean)[0], b.cover, b.mediaPlayer];
+    var ids = home || (favorites.length ? favorites : fallback);
+    return [0,1,2,3].map(function(i){ return ids[i] || null; });
+  }
+  function assignHome(id) {
+    if (position < 0) return;
+    var slots = homeLayout(), previous = id ? slots.indexOf(id) : -1;
+    if (previous >= 0) slots[previous] = slots[position];
+    slots[position] = id;
+    home = slots;
+    position = -1;
+    paintLibrary();
+  }
+  function paintHome() {
+    var slots = homeLayout(), names = ['左上','右上','左下','右下'];
+    slots.forEach(function(id,i) {
+      var d = devices[id], btn = el('home'+i);
+      btn.textContent = names[i] + '  ·  ' + (id ? aliases[id] || (d && d.name) || id : '留空');
+      btn.setAttribute('aria-pressed',String(position === i));
+      btn.onclick = function() { position = position === i ? -1 : i; paintLibrary(); };
+    });
+    el('homeHint').textContent = position >= 0 ? '正在选择' + names[position] + '，点设备旁的「放这里」。已有设备会交换位置。' :
+      home ? '已固定。点位置可更换或清空，收藏顺序不受影响。' :
+      '自动显示前四个收藏。点位置可固定，暂无收藏时使用快捷位。';
+    el('clearHome').hidden = position < 0;
+    el('autoHome').hidden = !home;
+    paintEditor();
+  }
+  el('slots').addEventListener('change', paintHome);
+  el('clearHome').onclick = function(){ assignHome(null); };
+  el('autoHome').onclick = function(){ home = null; position = -1; paintLibrary(); };
+  function paintLibrary() {
+    paintHome();
+    var matches = el('matches'), pinned = el('pinned');
+    matches.textContent = pinned.textContent = '';
+    el('pinCount').textContent = '我的收藏 · ' + favorites.length;
+    function row(parent, id, index) {
+      var d = devices[id], box = document.createElement('div');
+      box.className = 'device-row';
+      var name = document.createElement('span'), sub = document.createElement('small');
+      var original = d ? d.name : '暂时未找到';
+      var caption = document.createTextNode(aliases[id] || original);
+      name.appendChild(caption);
+      name.tabIndex = 0;
+      name.setAttribute('role', 'button');
+      name.setAttribute('aria-label', '修改简称 ' + original);
+      sub.textContent = (d && d.areaName ? d.areaName + ' · ' : '') + id + '  ·  改名';
+      name.appendChild(sub);
+      box.appendChild(name);
+      function button(label, handler) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.addEventListener('click', function () { handler(); paintLibrary(); });
+        box.appendChild(btn);
+      }
+      if (index < 0) {
+        if (position < 0) button('收藏', function () { favorites.push(id); });
+      } else {
+        if (index > 0) button('上移', function () { favorites.splice(index, 1); favorites.splice(index-1, 0, id); });
+        button('移除', function () { favorites.splice(index, 1); });
+      }
+      if (position >= 0 && d) {
+        button('放这里', function(){ assignHome(id); });
+        box.children[box.children.length-1].className = 'place';
+      }
+      function editAlias() {
+        var field = box.querySelector('input');
+        if (field) { field.focus(); return; }
+        field = document.createElement('input');
+        field.className = 'alias';
+        field.maxLength = 24;
+        field.placeholder = '简称，留空恢复原名';
+        field.setAttribute('aria-label', '圆屏简称 ' + original);
+        field.value = aliases[id] || '';
+        field.addEventListener('input', function () {
+          var text = field.value.trim();
+          if (text) aliases[id] = text;
+          else delete aliases[id];
+          caption.nodeValue = text || original;
+          paintHome();
+          Array.prototype.forEach.call(document.querySelectorAll('#slots option'), function (op) {
+            if (op.value === id) op.textContent = (text || original) + ' · ' + id;
+          });
+        });
+        field.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' && !e.isComposing) field.blur();
+        });
+        field.addEventListener('blur', function () { field.remove(); });
+        box.appendChild(field);
+        field.focus();
+      }
+      name.addEventListener('click', editAlias);
+      name.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editAlias(); }
+      });
+      parent.appendChild(box);
+    }
+    favorites.forEach(function (id, i) { row(pinned, id, i); });
+    var key = el('findDevice').value.toLowerCase().trim();
+    var kind = el('deviceType').value, area = el('deviceArea').value;
+    var pinnedIds = new Set(favorites);
+    var results = Object.keys(devices).filter(function (id) {
+      var d = devices[id];
+      return (position >= 0 || !pinnedIds.has(id)) && (!kind || kind === d.domain) &&
+        (!area || area === (d.areaId || '-unassigned-')) &&
+        [d.name,id,aliases[id],d.typeName,d.areaName].join(' ').toLowerCase().indexOf(key) >= 0;
+    });
+    el('deviceCount').textContent = (position < 0 ? '未收藏 · ' : '选取设备 · ') + results.length + ' 个匹配';
+    el('moreDevices').hidden = results.length <= limit;
+    results.slice(0, limit).forEach(function (id) { row(matches, id, -1); });
+    if (!results.length) matches.textContent = '没有其他匹配的实体';
+  }
+  function resetFilter() {
+    limit = 40;
+    el('matches').scrollTop = 0;
+    paintLibrary();
+  }
+  el('findDevice').addEventListener('input', resetFilter);
+  el('deviceArea').addEventListener('change', resetFilter);
+  el('deviceType').addEventListener('change', resetFilter);
+  el('moreDevices').addEventListener('click', function () { limit += 40; paintLibrary(); });
+
   function applyBindings(b) {
     b = b || {};
+    el('standby').value = String([0,30,60,180,300].indexOf(b.standbySeconds) >= 0 ? b.standbySeconds : 60);
+    aliases = Object.assign(Object.create(null), b.aliases || {});
+    home = Array.isArray(b.home) ? b.home.slice(0,4) : null;
+    position = -1;
+    var kinds = Object.create(null), areas = Object.create(null), unassigned = false;
+    state.probe.states.forEach(function(d) {
+      if (d.areaId) areas[d.areaId] = d.areaName || d.areaId;
+      else unassigned = true;
+    });
+    var roomSelect = el('deviceArea');
+    roomSelect.textContent = '';
+    roomSelect.hidden = !Object.keys(areas).length;
+    var roomIds = Object.keys(areas).sort(function(a,b){return areas[a].localeCompare(areas[b],'zh');});
+    if (unassigned) { areas['-unassigned-'] = '未分区'; roomIds.push('-unassigned-'); }
+    [''].concat(roomIds).forEach(function(id) {
+      var opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = areas[id] || '全部房间';
+      roomSelect.appendChild(opt);
+    });
+    roomSelect.value = '';
+    state.probe.states.forEach(function (d) { kinds[d.domain] = d.typeName || d.domain; });
+    var select = el('deviceType');
+    select.textContent = '';
+    [''].concat(Object.keys(kinds).sort()).forEach(function (domain) {
+      var opt = document.createElement('option');
+      opt.value = domain;
+      opt.textContent = kinds[domain] || '全部类型';
+      select.appendChild(opt);
+    });
+    select.value = '';
+    limit = 40;
     var L = b.lights || [];
     fillSelect(el('light0'), 'light', L[0] || '');
     fillSelect(el('light1'), 'light', L[1] || '');
     fillSelect(el('light2'), 'light', L[2] || '');
     fillSelect(el('light3'), 'light', L[3] || '');
-    fillSelect(el('climate'), 'climate', b.climate || '');
+    var ac = b.climates || [b.climate], heat = b.blankets || [];
+    extraClimate = ac.slice(4);
+
+    ['climate','climate1','climate2','climate3'].forEach(function (k,i) { fillSelect(el(k), 'climate', ac[i] || ''); });
+    ['blanket0','blanket1'].forEach(function (k,i) { fillSelect(el(k), 'climate', heat[i] || ''); });
+    favorites = (b.favorites || []).slice();
+    devices = Object.create(null);
+    state.probe.states.forEach(function (d) { devices[d.entityId] = d; });
+    loadPages(b);
     fillSelect(el('cover'), 'cover', b.cover || '');
     fillSelect(el('mediaPlayer'), 'media_player', b.mediaPlayer || '');
     var S = b.scenes || [];
@@ -273,14 +977,21 @@
     fillSelect(el('pm25Sensor'), 'sensor', b.pm25Sensor || '');
     fillSelect(el('co2Sensor'), 'sensor', b.co2Sensor || '');
     fillSelect(el('luxSensor'), 'sensor', b.luxSensor || '');
+    paintLibrary();
   }
 
   function collectBindings() {
     var v = function (id) { var x = el(id).value; return x ? x : null; };
     return {
+      pages: JSON.parse(JSON.stringify(pages)),
+      standbySeconds: Number(el('standby').value),
       roomName: (el('room').value || '').trim() || '客厅',
       lights: [v('light0'), v('light1'), v('light2'), v('light3')],
-      climate: v('climate'),
+      climates: [v('climate'),v('climate1'),v('climate2'),v('climate3')].concat(extraClimate),
+      blankets: [v('blanket0'),v('blanket1')],
+      home: home ? home.slice() : null,
+      favorites: favorites.slice(),
+      aliases: Object.assign({}, aliases),
       cover: v('cover'),
       mediaPlayer: v('mediaPlayer'),
       scenes: [v('scene0'), v('scene1'), v('scene2')],
@@ -334,7 +1045,8 @@
       state.probe = d;
       el('url').value = d.resolvedUrl;
       setProbeUi(true);
-      applyBindings(state.saved || {});
+      var changed = state.info && state.info.savedUrl && state.info.savedUrl !== d.resolvedUrl;
+      applyBindings(changed ? {} : state.saved || {});
       var who = d.authMode === 'password' && d.username ? ' · 账号 ' + d.username : '';
       setStatus('已连接 · ' + d.version + who + ' · ' + d.states.length + ' 个实体', 'ok');
     }).catch(function (e) {
@@ -349,12 +1061,15 @@
     if (!code) { setStatus('请填写配对码', 'err'); return; }
     if (!state.probe || !state.probe.ok) { setStatus('请先连接', 'err'); return; }
     var bindings = collectBindings();
-    el('btnSave').disabled = true;
+    var ids = bindings.lights.concat(bindings.climates, bindings.blankets).filter(Boolean);
+    if (ids.some(function (id, i) { return ids.indexOf(id) !== i; })) { setStatus('同一设备请只绑定一个快捷位', 'err'); return; }
+    el('finish').disabled = el('btnSave').disabled = true;
     setStatus('保存中…', 'info');
     var payload = {
       code: code,
       url: state.probe.resolvedUrl,
       insecureTls: state.probe.insecureTls,
+      expectedPages: state.saved && state.saved.pages || undefined,
       bindings: bindings
     };
     if (state.probe.authMode === 'password') {
@@ -367,14 +1082,15 @@
     }
     post('/api/config', payload).then(function (d) {
       if (!d.ok) {
-        el('btnSave').disabled = false;
+        el('finish').disabled = el('btnSave').disabled = false;
         setStatus('保存失败：' + (d.error || '未知错误'), 'err');
         return;
       }
       state.saved = bindings;
-      setStatus('已保存', 'ok');
+      setStatus('已保存，圆屏已退出配对。再次修改请重新扫码。', 'ok');
+      el('finish').textContent = '已保存到圆屏';
     }).catch(function (e) {
-      el('btnSave').disabled = false;
+      el('finish').disabled = el('btnSave').disabled = false;
       setStatus('保存失败：' + e.message, 'err');
     });
   }
@@ -386,6 +1102,10 @@
     } catch (e) {}
     el('btnProbe').addEventListener('click', runProbe);
     el('btnSave').addEventListener('click', save);
+    el('finish').addEventListener('click', function () {
+      save();
+      el('status').scrollIntoView({block:'center'});
+    });
     Array.prototype.forEach.call(document.querySelectorAll('.seg-btn'), function (b) {
       b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
     });
@@ -415,7 +1135,10 @@
       if (d.authUser) el('username').value = d.authUser;
       if (d.hasToken) el('token').placeholder = '已保存令牌（留空则沿用）';
       if (d.savedUrl) {
-        setStatus('已读取配置', 'info');
+        if (d.hasToken && el('code').value) {
+          setMode('token');
+          runProbe();
+        } else setStatus('已读取配置', 'info');
       } else {
         setStatus('填写配对码、地址与账号密码后点连接', 'info');
       }
