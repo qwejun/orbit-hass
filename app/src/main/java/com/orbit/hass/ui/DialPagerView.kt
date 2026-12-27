@@ -1009,12 +1009,12 @@ class DialPagerView @JvmOverloads constructor(
 
         drawHubBase(canvas)
 
-        // 顶部设备指示点（多台时显示）：去掉箭头按钮，改为圆内左右滑动切换，点指示点也可直达
+        // 圆内纵向居中排版：指示点 / 设备名 / 大号目标温度 / 分隔线 / 双列次要指标
         if (items.size > 1) {
-            val dotY = cy - dm(106f)
-            val d = dm(6.2f)
-            val onW = dm(18f)
-            val gap = dm(7f)
+            val dotY = cy - dm(94f)
+            val d = dm(5.6f)
+            val onW = dm(16f)
+            val gap = dm(6.5f)
             val widths = FloatArray(items.size) { i -> if (i == climateIndex) onW else d }
             val totalW = widths.sum() + gap * (items.size - 1)
             var x = cx - totalW / 2f
@@ -1022,70 +1022,77 @@ class DialPagerView @JvmOverloads constructor(
             fill.style = Paint.Style.FILL
             for (i in items.indices) {
                 val w = widths[i]
-                fill.color = if (i == climateIndex) C.ACCENT else 0x55FFFFFF
+                fill.color = if (i == climateIndex) C.ACCENT else 0x40FFFFFF
                 canvas.drawRoundRect(RectF(x, dotY - d / 2f, x + w, dotY + d / 2f), d / 2f, d / 2f, fill)
                 if (collect) {
-                    out.add(Hit("cd$i", x + w / 2f, dotY, w / 2f + dm(8f), dm(16f)) { selectClimate(i) })
+                    out.add(Hit("cd$i", x + w / 2f, dotY, w / 2f + dm(7f), dm(15f)) { selectClimate(i) })
                 }
                 x += w + gap
             }
         }
 
-        // 标题只显示设备名：类型与序号在顶部胶囊，不再拼「空调 · 空调2 空调」
-        setText(dm(14.5f), C.TEXT2, 0.06f)
-        val title = if (item == null) "温控 · 未绑定" else (climate?.friendlyName?.takeIf { it.isNotBlank() } ?: item.id)
-        drawEllipsizedCentered(canvas, title, cy - dm(70f), dm(236f))
+        // 设备名：中等字重、仅名字本身
+        setText(dm(15f), 0xFFD3DEE9.toInt(), 0.05f, 1)
+        val title = if (item == null) "温控" else (climate?.friendlyName?.takeIf { it.isNotBlank() } ?: item.id)
+        drawEllipsizedCentered(canvas, title, cy - dm(56f), dm(226f))
 
         val t = if (item != null && !offline) target else null
         if (t != null) {
-            // 大号数字是设定温度，标注「目标温度」，与下方「当前」小字区分
-            setText(dm(11.5f), C.TEXT3, 0.16f)
-            drawCentered(canvas, "目标温度", cx, cy - dm(40f), dm(180f))
+            // 大号目标温度：细体，单位上提一点做上标感
             val num = fmtTemp(t)
             val unit = "°C"
-            setText(dm(68f), C.TEXT, 0f, 3)
+            val baseline = cy + dm(22f)
+            setText(dm(88f), C.TEXT, 0f, 3)
             val wNum = textPaint.measureText(num)
-            setText(dm(24f), 0xFF9FB0C2.toInt())
+            setText(dm(25f), 0xFF9FB0C2.toInt(), 0f, 1)
             val wUnit = textPaint.measureText(unit)
             val gap = dm(4f)
             val startX = cx - (wNum + gap + wUnit) / 2f
-            val baseline = cy + dm(20f)
-            setText(dm(68f), C.TEXT, 0f, 3)
+            setText(dm(88f), C.TEXT, 0f, 3)
             textPaint.textAlign = Paint.Align.LEFT
             canvas.drawText(num, startX, baseline, textPaint)
-            setText(dm(24f), 0xFF9FB0C2.toInt())
+            setText(dm(25f), 0xFF9FB0C2.toInt(), 0f, 1)
             textPaint.textAlign = Paint.Align.LEFT
-            canvas.drawText(unit, startX + wNum + gap, baseline, textPaint)
+            canvas.drawText(unit, startX + wNum + gap, baseline - dm(10f), textPaint)
             textPaint.textAlign = Paint.Align.CENTER
         } else if (item == null) {
-            setText(dm(40f), C.TEXT3, 0f, 2)
-            drawCentered(canvas, "未绑定", cx, cy + dm(8f), dm(250f))
+            setText(dm(34f), C.TEXT3, 0.04f, 3)
+            drawCentered(canvas, "未绑定", cx, cy + dm(6f), dm(220f))
         } else if (offline) {
-            setText(dm(46f), C.TEXT3, 0f, 2)
-            drawCentered(canvas, if (climate == null) "不可用" else "离线", cx, cy + dm(8f), dm(250f))
+            setText(dm(38f), C.TEXT3, 0.04f, 3)
+            drawCentered(canvas, if (climate == null) "不可用" else "离线", cx, cy + dm(10f), dm(220f))
         } else {
-            setText(dm(50f), C.TEXT, 0f, 3)
-            drawCentered(canvas, "--", cx, cy + dm(6f), dm(250f))
+            setText(dm(56f), C.TEXT2, 0f, 3)
+            drawCentered(canvas, "--", cx, cy + dm(16f), dm(200f))
         }
 
-        drawDivider(canvas, cy + dm(44f))
-        // 次要信息用小字，不跟目标温度抢视觉
-        val sub = when {
-            item == null -> "未绑定"
-            offline -> "设备不可用"
-            blanket -> {
-                val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: "--"
-                val preset = climate?.attrString("preset_mode")?.takeIf { it.isNotBlank() } ?: "—"
-                "当前 $cur · 预设 $preset"
+        // 双列次要指标：上方小标签，下方数值，中缝一条淡竖线；不可用统一显示 --
+        if (item != null) {
+            drawDivider(canvas, cy + dm(42f))
+            val curText = when {
+                offline -> "--"
+                else -> climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" }
+                    ?: if (blanket) "--" else tempText(states, b)
             }
-            else -> {
-                val cur = climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" } ?: tempText(states, b)
-                val hum = climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b)
-                "当前 $cur · 湿度 $hum"
+            val rightLabel = if (blanket) "预设" else "湿度"
+            val rightText = if (offline) "--" else if (blanket) {
+                climate?.attrString("preset_mode")?.takeIf { it.isNotBlank() } ?: "—"
+            } else {
+                climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b)
+            }
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            fill.color = 0x1AFFFFFF
+            canvas.drawRect(cx - dm(0.5f), cy + dm(56f), cx + dm(0.5f), cy + dm(94f), fill)
+            val pairs = arrayOf("当前" to curText, rightLabel to rightText)
+            for (i in 0 until 2) {
+                val x = cx + (if (i == 0) -dm(54f) else dm(54f))
+                setText(dm(11f), 0xFF7E8D9D.toInt(), 0.14f, 0)
+                canvas.drawText(pairs[i].first, x, cy + dm(66f), textPaint)
+                setText(dm(14.6f), 0xFFDCE6F0.toInt(), 0.02f, 1)
+                canvas.drawText(pairs[i].second, x, cy + dm(90f), textPaint)
             }
         }
-        setText(dm(12.8f), 0xFF8FA1B4.toInt(), 0.02f)
-        drawCentered(canvas, sub, cx, cy + dm(68f), dm(216f))
 
         val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
