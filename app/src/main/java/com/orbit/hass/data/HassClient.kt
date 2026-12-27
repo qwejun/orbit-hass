@@ -32,7 +32,8 @@ data class ProbeState(
     val entityId: String,
     val name: String,
     val domain: String,
-    val state: String
+    val state: String,
+    val functions: List<DialFunction> = emptyList()
 )
 
 data class LoginResult(
@@ -242,7 +243,7 @@ class HassClient(rawBaseUrl: String, val token: String, val insecureTls: Boolean
                     val cfg = c.getConfig()
                     if (cfg.ok) {
                         val states = c.getStates()
-                        val list = states.value?.map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state) } ?: emptyList()
+                        val list = states.value?.map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state, DeviceFunctions.options(it)) } ?: emptyList()
                         return ProbeResult(
                             ok = true,
                             resolvedUrl = base,

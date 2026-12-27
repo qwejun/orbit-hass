@@ -35,12 +35,17 @@ data class ConnState(val kind: ConnKind, val detail: String = "")
 class HassRepository(context: Context) {
     val store = SettingsStore(context)
 
-    var settings: AppSettings = store.load()
+    @Volatile var settings: AppSettings = store.load()
         private set
 
     private val _states = MutableStateFlow<Map<String, HassState>>(emptyMap())
     val states: StateFlow<Map<String, HassState>> = _states
 
+    private val _rooms = MutableStateFlow<Rooms>(emptyMap())
+    @Volatile var groups = emptyMap<String, List<String>>()
+        private set
+    val rooms: StateFlow<Rooms> = _rooms
+    @Volatile private var directory: RoomDirectory? = null
     private val _bindings = MutableStateFlow(settings.bindings)
     val bindings: StateFlow<EntityBindings> = _bindings
 
@@ -57,6 +62,7 @@ class HassRepository(context: Context) {
     @Volatile private var ws: WebSocket? = null
     @Volatile private var running = false
     @Volatile private var attempt = 0
+    private val generation = AtomicInteger()
     private var reconnectJob: Job? = null
     private val tokenMutex = Mutex()
 
@@ -70,18 +76,25 @@ class HassRepository(context: Context) {
 
     fun stop() {
         running = false
+        generation.incrementAndGet()
         reconnectJob?.cancel()
         ws?.cancel()
         ws = null
+        directory = null
         _connection.value = ConnState(if (isConfigured) ConnKind.OFFLINE else ConnKind.NOT_CONFIGURED)
     }
 
     /** Reload saved settings and reconnect from scratch. */
     fun restart() {
+        generation.incrementAndGet()
         reconnectJob?.cancel()
         ws?.cancel()
         ws = null
         attempt = 0
+        directory = null
+        groups = emptyMap()
+        _rooms.value = emptyMap()
+        _states.value = emptyMap()
         settings = store.load()
         _bindings.value = settings.bindings
         if (!isConfigured) {
@@ -131,6 +144,7 @@ class HassRepository(context: Context) {
         if (s.refreshToken.isBlank() || (s.token.isNotBlank() && !expiring)) return s.token
         val r = HassClient.refreshToken(s.baseUrl, s.refreshToken, s.insecureTls)
         if (r.ok) {
+            if (settings !== s) return@withLock settings.token
             val next = s.copy(
                 token = r.accessToken,
                 refreshToken = r.refreshToken.ifBlank { s.refreshToken },
@@ -152,6 +166,14 @@ class HassRepository(context: Context) {
         return HassClient(s.baseUrl, token, s.insecureTls)
     }
 
+    /** Refresh short-lived credentials off the UI thread. A changed HA session invalidates the result. */
+    suspend fun voiceClient(): HassClient? {
+        val before = ws ?: return null
+        if (_connection.value.kind != ConnKind.CONNECTED || settings.insecureTls) return null
+        val current = buildClient() ?: return null
+        return current.takeIf { ws === before && _connection.value.kind == ConnKind.CONNECTED && !it.insecureTls }
+    }
+
     fun updateBindings(b: EntityBindings) {
         _bindings.value = b
         settings = settings.copy(bindings = b)
@@ -162,10 +184,13 @@ class HassRepository(context: Context) {
         if (!running) return
         reconnectJob?.cancel()
         _connection.value = ConnState(ConnKind.CONNECTING)
+        val epoch = generation.incrementAndGet()
         reconnectJob = scope.launch {
             var c = buildClient() ?: return@launch
+            if (epoch != generation.get()) return@launch
             client = c
             var res = c.getStates()
+            if (epoch != generation.get()) return@launch
             if (res.code == 401) {
                 _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
                 return@launch
@@ -178,6 +203,7 @@ class HassRepository(context: Context) {
                 c = HassClient(next.baseUrl, next.token, true)
                 client = c
                 res = c.getStates()
+                if (epoch != generation.get()) return@launch
                 if (res.code == 401) {
                     _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
                     return@launch
@@ -186,25 +212,30 @@ class HassRepository(context: Context) {
             val list = res.value
             if (res.ok && list != null) {
                 _states.value = list.associateBy { it.entityId }
-                runAutoBind()
             }
-            if (!running) return@launch
+            if (!running || epoch != generation.get()) return@launch
             openSocket(c)
         }
     }
 
     private fun openSocket(c: HassClient) {
         val token = c.token
+        val subscription = subId.incrementAndGet()
         ws?.cancel()
+        directory = null
         val socket = c.socketClient.newWebSocket(
             Request.Builder().url(c.wsUrl).build(),
             object : WebSocketListener() {
+                private var areas: RoomDirectory? = null
+                private var refreshRooms: Job? = null
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (webSocket !== ws) return
                     val obj = try {
                         JsonParser.parseString(text).asJsonObject
                     } catch (e: Exception) {
                         return
                     }
+                    val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
                     when (obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString) {
                         "auth_required" -> {
                             val auth = JsonObject().apply {
@@ -214,17 +245,32 @@ class HassRepository(context: Context) {
                             webSocket.send(auth.toString())
                         }
                         "auth_ok" -> {
-                            attempt = 0
-                            if (ws === webSocket) {
-                                _connection.value = ConnState(ConnKind.CONNECTED)
-                            }
                             val sub = JsonObject().apply {
-                                addProperty("id", subId.incrementAndGet())
+                                addProperty("id", subscription)
                                 addProperty("type", "subscribe_events")
                                 addProperty("event_type", "state_changed")
                             }
                             webSocket.send(sub.toString())
-                            if (_states.value.isEmpty()) refreshStates()
+                        }
+                        "result" -> if (id == subscription) {
+                            if (obj.get("success")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
+                                attempt = 0
+                                _connection.value = ConnState(ConnKind.CONNECTED)
+                                refreshStates()
+                                val sync = RoomDirectory({ subId.incrementAndGet() }) { message ->
+                                    if (ws === webSocket) webSocket.send(message)
+                                }
+                                areas = sync
+                                directory = sync
+                                sync.start()
+                            } else webSocket.cancel()
+                        } else if (id != null) {
+                            areas?.accept(id, obj)?.let { next ->
+                                if (ws === webSocket && directory === areas) {
+                                    groups = areas?.groups.orEmpty()
+                                    _rooms.value = next
+                                }
+                            }
                         }
                         "auth_invalid" -> {
                             if (ws === webSocket) {
@@ -233,7 +279,16 @@ class HassRepository(context: Context) {
                             }
                             webSocket.cancel()
                         }
-                        "event" -> handleEvent(obj)
+                        "event" -> when {
+                            id == subscription -> handleEvent(obj)
+                            id != null && areas?.isChange(id) == true -> {
+                                refreshRooms?.cancel()
+                                refreshRooms = scope.launch {
+                                    delay(500)
+                                    if (ws === webSocket && directory === areas) areas?.reload()
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -290,29 +345,36 @@ class HassRepository(context: Context) {
         }
     }
 
-    fun refreshStates() {
+    fun refreshLibrary() {
+        val areas = directory
         scope.launch {
+            if (areas === directory && connection.value.kind == ConnKind.CONNECTED) areas?.reload()
+        }
+        refreshStates()
+    }
+
+    fun refreshStates() {
+        val socket = ws ?: return
+        scope.launch {
+            val before = _states.value
             val c = buildClient() ?: return@launch
             client = c
             val res = c.getStates()
+            if (socket !== ws) return@launch
             if (res.code == 401) {
                 _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
                 return@launch
             }
             if (res.ok && res.value != null) {
-                _states.value = res.value.associateBy { it.entityId }
-                runAutoBind()
+                val fresh = res.value.associateBy { it.entityId }
+                _states.update { live ->
+                    if (socket !== ws) live else fresh.toMutableMap().apply {
+                        // Preserve events (including deletions) received while REST was in flight.
+                        for ((id, value) in live) if (before[id] !== value) put(id, value)
+                        for (id in before.keys) if (id !in live) remove(id)
+                    }
+                }
             }
-        }
-    }
-
-    private fun runAutoBind() {
-        val cur = _bindings.value
-        val next = EntityBindings.autoBind(_states.value.values.toList(), cur)
-        if (next != cur) {
-            _bindings.value = next
-            settings = settings.copy(bindings = next)
-            store.saveBindings(next)
         }
     }
 
@@ -320,7 +382,16 @@ class HassRepository(context: Context) {
      * Fire a service call. Errors surface as toast events; a 401 flips the connection state.
      */
     fun callService(domain: String, service: String, entityId: String? = null, extra: Map<String, Any?> = emptyMap()) {
+        if (entityId != null && domain != "scene" && !DeviceCatalog.available(_states.value[entityId])) {
+            _events.tryEmit("设备不可用")
+            return
+        }
+        val session = ws
         scope.launch {
+            if (session == null || session !== ws || connection.value.kind != ConnKind.CONNECTED) {
+                _events.tryEmit("连接尚未就绪")
+                return@launch
+            }
             val c = buildClient()
             if (c == null) {
                 _events.tryEmit("未配置 Home Assistant 连接")
@@ -330,7 +401,13 @@ class HassRepository(context: Context) {
             val data = LinkedHashMap<String, Any?>()
             if (entityId != null) data["entity_id"] = entityId
             data.putAll(extra)
+            if (session !== ws || connection.value.kind != ConnKind.CONNECTED) return@launch
+            if (entityId != null && domain != "scene" && !DeviceCatalog.available(_states.value[entityId])) {
+                _events.tryEmit("设备已离线")
+                return@launch
+            }
             val res = c.callService(domain, service, data)
+            if (session !== ws) return@launch
             when {
                 !res.ok -> {
                     if (res.code == 401) {
