@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Orbit 1.7.0 · 免触摸唤醒模拟</title>
+<style>
+:root{color-scheme:dark;--blue:#70ddff;--dim:#9aadc3;--edge:#24384c;--violet:#b9aaff;--mint:#72e6c8;--red:#ff938c}
+*{box-sizing:border-box}
+body{font:15px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;color:#f1f8ff;background:radial-gradient(ellipse at 28% 45%,#0f1c2b,transparent 55%),#070b11;min-height:100vh;min-height:100svh;display:grid;place-items:center}
+body,button{font-family:system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+button{font-size:inherit;color:inherit;cursor:pointer;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:.5em;border-radius:999px;background:transparent;touch-action:manipulation;transition:background-color .2s,box-shadow .2s}
+button:focus-visible{outline:2px solid var(--blue);outline-offset:4px}
+button:active{filter:brightness(1.15)}
+button:disabled{opacity:.46;cursor:default}
+[hidden]{display:none!important}
+svg{display:block;pointer-events:none}
+.icon{width:1.25em;height:1.25em;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{width:min(1110px,100%);padding:30px clamp(18px,4vw,54px)}
+header,.brand,.actions{display:flex;align-items:center}
+header{justify-content:space-between;gap:10px}
+.brand{gap:12px;letter-spacing:.04em;font-size:20px;font-weight:600}
+.brand small{font-weight:400;color:#8ea6bf;font-size:12px;letter-spacing:.1em}
+.brand svg{width:34px;height:34px}
+.tag{display:inline-flex;gap:9px;align-items:center;font-size:12px;padding:5px 13px;border:1px solid var(--edge);border-radius:99px;color:#a4bed6}
+.tag:before{content:'';width:6px;height:6px;border-radius:50%;background:#6fdaff;box-shadow:0 0 12px #5cbcff88}
+main{display:grid;grid-template-columns:1.42fr 1fr;align-items:center;gap:clamp(28px,5vw,72px);padding:40px 0}
+.device{border-radius:50%;aspect-ratio:1;position:relative;overflow:hidden;container-type:inline-size;background:radial-gradient(circle at 50% 12%,#1b34522e,transparent 38%),radial-gradient(circle at 50% 40%,#1b2330,#0e131a 61%,#070a0e);box-shadow:0 0 0 1px #39516a,0 0 0 8px #070b12,0 0 0 9px #1a2a3c,0 30px 80px #0009;isolation:isolate;user-select:none;touch-action:pan-y}
+.screen,.art{position:absolute;inset:0;width:100%;height:100%}
+.centered{position:absolute;left:50%;transform:translate(-50%,-50%);text-align:center;white-space:nowrap}
+#time{top:47%;font:300 20.5cqw/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.005em;color:#f4f9ff;font-variant-numeric:tabular-nums;text-shadow:0 0 12cqw #5cbcff1c}
+#date{top:62.5%;font-size:3.25cqw;font-weight:400;letter-spacing:.1em;color:#aeb9c6}
+#mic{top:73.125%;height:5.5cqw;min-width:17cqw;padding:0 2.3cqw;gap:1.3cqw;font:500 2.375cqw "Segoe UI",system-ui,sans-serif;color:var(--blue);background:#102638;border:.18cqw solid #70ddff85}
+#voice{--accent:var(--blue);background:radial-gradient(circle at 50% 36%,#172e49,#101c2c 48%,#070b12 94%)}
+#voice[data-mode=thinking]{--accent:var(--violet)}
+#voice[data-mode=reply]{--accent:var(--mint)}
+#voiceTitle{top:18.4%;color:var(--accent);font-size:3.12cqw;letter-spacing:.12em}
+#speech{top:54.6%;max-width:72%;width:max-content;white-space:normal;line-height:1.4;font-size:5.7cqw;letter-spacing:.03em;font-weight:500;text-wrap:balance}
+#speech.long{font-size:4.35cqw}
+#loops{transform-origin:400px 400px;animation:spin 10s linear infinite}
+#voice[data-mode=thinking] #loops{animation-duration:3.4s}
+@keyframes spin{to{transform:rotate(360deg)}}
+.responseActions{display:flex;gap:4.5cqw;top:77%}
+.responseActions button,.outline{height:8.75cqw;min-width:22.25cqw;color:var(--accent,var(--blue));border:.18cqw solid color-mix(in srgb,currentColor 45%,transparent);background:color-mix(in srgb,currentColor 9%,transparent);font-size:2.875cqw}
+#mute{color:var(--red)}
+.panel{min-width:0}
+.eyebrow{font-size:11px;color:var(--blue);letter-spacing:.21em;font-weight:600}
+h1{font-size:clamp(29px,3.5vw,42px);letter-spacing:.045em;font-weight:600;margin:5px 0 8px}
+p{margin:0;color:var(--dim)}
+.steps{padding:0;list-style:none;display:flex;margin:32px 0 12px;gap:6px}
+.steps li{flex:1;text-align:center;font-size:13px;color:#788ca5;border-top:3px solid var(--edge);padding-top:9px}
+.steps li.active{color:var(--blue);border-color:var(--blue)}
+.steps li.done{color:#8cb8d7;border-color:#244c68}
+.steps li[data-state=thinking].active{color:var(--violet);border-color:var(--violet)}
+.steps li[data-state=reply].active{color:var(--mint);border-color:var(--mint)}
+#hint{font-size:14px;min-height:3.3em;margin:10px 0 18px;color:#c5d7e9}
+.actions{gap:10px;flex-wrap:wrap}
+.actions button{font-size:15px;min-height:50px;white-space:nowrap;padding:0 18px;flex:1}
+#play{flex:1.35;background:linear-gradient(135deg,#92eaff,#52bfff);color:#06243b;font-weight:650}
+#play:hover:not(:disabled){box-shadow:0 0 24px #56c6ff33}
+#toggle{background:#101b28;border:1px solid #2a4057}
+#toggle:hover{background:#192a3d}
+footer{border-top:1px solid #19293b;color:#8a9fb6;font-size:13px;padding-top:18px}
+@media(max-width:830px){
+ .app{max-width:560px;padding:18px clamp(18px,5vw,30px)}
+ main{grid-template-columns:1fr;padding:26px 0 18px;gap:24px}
+ .device{width:min(95%,50svh);min-width:min(310px,95%);margin:auto}
+ .panel{text-align:center}
+ h1{font-size:24px;line-height:1.15;margin:0 0 9px}
+ .eyebrow{display:none}
+ .panel p,#hint{font-size:13px}
+ .steps{margin:15px 0 7px}
+ #hint{margin:5px 0 10px;min-height:1.8em}
+ .actions button{font-size:14px;min-height:46px;padding:0 8px}
+ footer{font-size:12px;text-align:center;padding-top:12px}
+}
+#device.config{background:radial-gradient(circle at 50% 36.5%,#1c2c40,#070a0e 85%)}
+#settings h2{top:14.375%;font-weight:550;font-size:4cqw;letter-spacing:.07em;margin:0}
+#settings .foot{top:88.875%;color:#9aacbf;font-size:2.5cqw}
+.quick{width:22.25%;aspect-ratio:1;border-radius:50%;display:flex;flex-direction:column;gap:.45cqw;background:radial-gradient(circle at 50% 23%,#25384d,#101822 90%);border:.25cqw solid #34475d;color:#9aacbf;line-height:1.25}
+.quick .icon{width:4.8cqw;height:4.8cqw;margin-bottom:.5cqw}
+.quick strong{font-size:2.85cqw;font-weight:550;color:#f0f6fc}
+.quick span{font-size:2.4cqw}
+.quick[aria-pressed=true],#done{background:radial-gradient(circle at 50% 23%,#255779,#102235 90%);border-color:#469fdf;color:#84e5ff;box-shadow:0 0 4cqw #3394d31c}
+.quick:active{scale:.97}
+#wakeToggle{left:27.25%;top:27.25%}
+#ttsToggle{left:72.75%;top:27.25%}
+#timeout{left:27.25%;top:72.75%}
+#phone{left:72.75%;top:72.75%}
+#done{width:35%;top:50%;gap:1.2cqw}
+#done .icon{width:6cqw;height:6cqw}
+#done strong{font-size:4.25cqw}
+#done span{font-size:2.7cqw}
+#prompt{background:#0b1320f7;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:3cqw;padding:11cqw 18cqw}
+#prompt strong{font-size:4.2cqw}
+#prompt p{font-size:3.1cqw;color:#bbd0e2}
+#prompt .buttons{display:flex;gap:3cqw}
+#prompt .icon{width:7cqw;height:7cqw;color:var(--blue)}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <defs>
+  <symbol id="micIcon" viewBox="0 0 24 24"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></symbol>
+  <symbol id="soundIcon" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q7 7 0 14"/></symbol>
+  <symbol id="clockIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="phoneIcon" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></symbol>
+  <symbol id="settingsIcon" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+ </defs>
+</svg>
+<div class="app">
+ <header>
+  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" stroke="#294b73" fill="#102438"/><path d="M18 9a11 11 0 1 0 13 13" stroke="#56c7ff" stroke-width="2" stroke-linecap="round" fill="none"/><circle cx="20" cy="20" r="4" fill="#6fd9ff"/></svg>Orbit <small>1.7.0</small></div>
+  <div class="tag">离线模拟</div>
+ </header>
+ <main>
+  <section id="device" class="device" aria-label="Orbit 圆屏模拟器">
+   <svg class="art" viewBox="0 0 800 800" aria-hidden="true"><g id="ticks" stroke="white" stroke-linecap="round"></g></svg>
+   <div id="clock" class="screen">
+    <svg class="art" viewBox="0 0 800 800" aria-hidden="true">
+     <defs><radialGradient id="glow"><stop stop-color="#5edbff" stop-opacity=".72"/><stop offset="1" stop-color="#5edbff" stop-opacity="0"/></radialGradient></defs>
+     <circle cx="400" cy="400" r="338" fill="none" stroke="#8bbbe4" stroke-opacity=".12" stroke-width="2"/>
+     <g id="comet"><g id="trail" fill="none" stroke="#7ce7ff" stroke-linecap="round"></g><circle cx="400" cy="62" r="27" fill="url(#glow)"/><circle cx="400" cy="62" r="6.5" fill="#d1faff"/></g>
+    </svg>
+    <time id="time" class="centered"></time>
+    <div id="date" class="centered"></div>
+    <button id="mic" class="centered" aria-label="关闭模拟麦克风" title="关闭模拟麦克风"><svg class="icon"><use href="#micIcon"/></svg>OK Nabu</button>
+   </div>
+   <div id="voice" class="screen" hidden>
+    <svg class="art" viewBox="0 0 800 800" aria-hidden="true" stroke-linecap="round" fill="none">
+     <circle cx="400" cy="400" r="352" stroke="#203549" stroke-width="2"/>
+     <g id="loops" stroke="var(--accent)">
+      <circle cx="400" cy="400" r="352" stroke-width="16" pathLength="360" stroke-dasharray="64 56" stroke-opacity=".1"/>
+      <circle cx="400" cy="400" r="352" stroke-width="4" pathLength="360" stroke-dasharray="64 56"/>
+     </g>
+     <g id="wave" stroke-width="6.5" stroke="var(--accent)"></g>
+    </svg>
+    <div class="centered" id="voiceTitle"></div>
+    <div class="centered" id="speech"></div>
+    <div class="responseActions centered"><button id="mute">关闭麦克风</button><button id="cancel">取消</button></div>
+   </div>
+   <div id="settings" class="screen" hidden>
+    <h2 class="centered">快捷设置</h2>
+    <button class="quick centered" id="wakeToggle" aria-pressed="true"><svg class="icon"><use href="#micIcon"/></svg><strong>免触唤醒</strong><span>已开启</span></button>
+    <button class="quick centered" id="ttsToggle" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 10v4m4-8v12m4-16v20m4-16v12m4-8v4"/></svg><strong>语音播报</strong><span>已开启</span></button>
+    <button class="quick centered" id="timeout"><svg class="icon"><use href="#clockIcon"/></svg><strong>时钟待机</strong><span>1 分钟</span></button>
+    <button class="quick centered" id="phone"><svg class="icon"><use href="#phoneIcon"/></svg><strong>手机配置</strong><span>扫码</span></button>
+    <button class="quick centered" id="done"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg><strong>完成</strong><span>自动保存</span></button>
+    <div class="foot centered">轻点圆钮切换</div>
+   </div>
+   <div id="prompt" class="screen" hidden>
+    <svg class="icon"><use id="promptIcon" href="#micIcon"/></svg>
+    <strong id="promptTitle"></strong><p id="promptBody"></p>
+    <div class="buttons"><button class="outline" id="back">返回</button><button class="outline" id="enable">模拟开启</button></div>
+   </div>
+  </section>
+  <section class="panel">
+   <div class="eyebrow">ORBIT &nbsp; / &nbsp; VOICE</div>
+   <h1>免触摸唤醒</h1>
+   <p>模拟唤醒词为「OK Nabu」。实际唤醒词由 Home Assistant 的语音助手决定。</p>
+   <ol class="steps" id="steps"><li data-state="clock">待机</li><li data-state="keyword">唤醒</li><li data-state="listening">聆听</li><li data-state="thinking">思考</li><li data-state="reply">回复</li></ol>
+   <p role="status" id="hint"></p>
+   <div class="actions">
+    <button id="play"><svg class="icon" viewBox="0 0 24 24"><path id="playIcon" d="M6 4l13 8-13 8Z" fill="currentColor"/></svg><span id="playText">播放唤醒模拟</span></button>
+    <button id="toggle"><svg class="icon"><use href="#settingsIcon"/></svg><span id="toggleText">快捷设置</span></button>
+   </div>
+  </section>
+ </main>
+ <footer>仅演示界面与动效。声波、指令和回复均为模拟，不会调用麦克风、播放声音或控制真实设备。</footer>
+</div>
+<script>
+(()=>{
+ 'use strict';
+ const $=id=>document.getElementById(id);
+ const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
+ const svgLine=(id,coords)=>{
+   const n=document.createElementNS('http://www.w3.org/2000/svg','line');
+   for(const [k,v] of Object.entries(coords))n.setAttribute(k,v);
+   $(id).appendChild(n);
+   return n;
+ };
+ const point=(angle,r)=>[400+r*Math.sin(angle*Math.PI/180),400-r*Math.cos(angle*Math.PI/180)];
+ function segment(id,p,q,width,opacity){
+   return svgLine(id,{x1:p[0],y1:p[1],x2:q[0],y2:q[1],'stroke-width':width,opacity});
+ }
+ for(let i=0;i<60;i++){
+   const major=i%5===0;
+   segment('ticks',point(6*i,major?358:370),point(6*i,380),major?2:1,major?.26:.12);
+ }
+ for(let i=0;i<24;i++){
+   const fade=1-i/24;
+   segment('trail',point(-3*i,338),point(-3*(i+1),338),1+3*fade,fade*fade);
+ }
+ function tick(){
+   const d=new Date();
+   $('time').textContent=d.toTimeString().slice(0,5);
+   $('date').textContent=(d.getMonth()+1)+'月'+d.getDate()+'日　周'+'日一二三四五六'[d.getDay()];
+   $('comet').setAttribute('transform','rotate('+d.getSeconds()*6+' 400 400)');
+ }
+ tick();setInterval(tick,1000);
+ let repeat=true,phase='clock',wake=true,tts=true,timeout=0,timer=0,frame=0;
+ const durations=['1 分钟','3 分钟','5 分钟','已关闭','30 秒'];
+ const bars=Array.from({length:39},(_,i)=>svgLine('wave',{x1:400+11*(i-19),x2:400+11*(i-19),opacity:1-.034*Math.abs(i-19)}));
+ function wave(now){
+   const t=now/1000;
+   const amp=phase==='listening'?25+52*Math.abs(Math.sin(t*4)):phase==='thinking'?26:phase==='reply'&&!tts?0:17;
+   bars.forEach((bar,index)=>{
+     const i=index-19;
+     const h=3+amp*(1-Math.abs(i)/20)*(.25+.75*Math.abs(Math.sin(t*6-i*.47)*Math.sin(t*3+i*.73)));
+     bar.setAttribute('y1',252-h);bar.setAttribute('y2',252+h);
+   });
+   if(!reduceMotion)frame=requestAnimationFrame(wave);
+ }
+ function render(next,note){
+   clearTimeout(timer);cancelAnimationFrame(frame);phase=next;
+   const config=next==='settings'||next==='phone'||next==='consent';
+   const playing=next==='keyword'||next==='listening'||next==='thinking'||next==='reply';
+   $('device').classList.toggle('config',config);
+   $('settings').hidden=next!=='settings';
+   $('prompt').hidden=!config||next==='settings';
+   $('voice').hidden=!playing;
+   $('clock').hidden=playing||config;
+   $('mic').hidden=!wake;
+   $('play').disabled=!wake || config;
+   $('playText').textContent=repeat?'暂停循环':'播放唤醒模拟';
+   $('playIcon').setAttribute('d',repeat?'M6 6H18V18H6Z':'M6 4l13 8-13 8Z');
+   $('toggleText').textContent=config?'返回时钟':'快捷设置';
+   const steps=Array.from($('steps').children),current=steps.findIndex(n=>n.dataset.state===next);
+   steps.forEach((n,i)=>{n.className=i===current?'active':i<current?'done':'';});
+   const hints={
+     clock:wake?'自动循环演示唤醒过程。轻点按钮可暂停。':'麦克风模拟已关闭。可在快捷设置中开启免触唤醒。',
+     keyword:'模拟识别到唤醒词「OK Nabu」。',
+     listening:'模拟指令「把客厅主灯调到 50%」。',
+     thinking:'正在模拟处理这条指令。',
+     reply:tts?'模拟语音回复，演示保持静音。':'已关闭模拟播报，只显示字幕。',
+     settings:'轻点任意圆钮。设置只在本次模拟中有效。',
+     consent:'演示不会申请麦克风权限。',
+     phone:'此处仅展示手机配置入口。'
+   };
+   $('hint').textContent=note||hints[next];
+   if(playing){
+     $('voice').dataset.mode=next;
+     const labels={keyword:'已唤醒',listening:'正在聆听',thinking:'正在思考',reply:tts?'语音回复':'文字回复'};
+     const captions={keyword:'OK Nabu',listening:'请说',thinking:'把客厅主灯调到 50%',reply:'客厅主灯已调至 50%'};
+     $('voiceTitle').textContent=labels[next];
+     $('speech').textContent=captions[next];
+     $('speech').classList.toggle('long',next==='thinking'||next==='reply');
+     $('cancel').textContent=next==='reply'?'返回':'取消';
+     wave(performance.now());
+     const delay={keyword:1300,listening:2300,thinking:1900,reply:3100}[next];
+     timer=setTimeout(()=>render(next==='reply'?'clock':steps[current+1].dataset.state,next==='reply'?'已返回待机时钟，即将再次模拟唤醒。':''),delay);
+   }
+   if(next==='clock' && repeat && wake) timer=setTimeout(()=>render('keyword'),1450);
+   if(config){
+     for(const [id,enabled] of [['wakeToggle',wake],['ttsToggle',tts]]){
+       $(id).setAttribute('aria-pressed',String(enabled));
+       $(id).querySelector('span').textContent=enabled?'已开启':'已关闭';
+     }
+     $('timeout').querySelector('span').textContent=durations[timeout];
+     $('timeout').setAttribute('aria-pressed',String(timeout!==3));
+     const consent=next==='consent';
+     $('promptIcon').setAttribute('href',consent?'#micIcon':'#phoneIcon');
+     $('promptTitle').textContent=consent?'开启免触唤醒？':'手机配置';
+     $('promptBody').textContent=consent?'真机开启后会使用麦克风，并将声音片段发送给 HA。当前仅模拟界面，不采集声音。':'真机会在这里显示配对二维码。离线演示未连接圆屏，无需扫码。';
+     $('enable').hidden=!consent;
+     $('back').textContent=consent?'取消':'返回';
+   }
+ }
+ $('play').onclick=()=>{repeat=!repeat;render(repeat?'keyword':'clock');};
+ $('toggle').onclick=()=>render($('device').classList.contains('config')?'clock':'settings');
+ $('cancel').onclick=()=>{repeat=false;render('clock');};$('done').onclick=()=>render('clock');
+ $('mute').onclick=$('mic').onclick=()=>{wake=false;repeat=false;render('clock');};
+ $('wakeToggle').onclick=()=>{if(!wake)return render('consent');wake=false;render('settings','已关闭模拟麦克风。');};
+ $('ttsToggle').onclick=()=>{tts=!tts;render('settings',tts?'模拟回复会展示语音动效。':'模拟回复只显示字幕。');};
+ $('timeout').onclick=()=>{timeout=(timeout+1)%durations.length;render('settings','模拟待机时间已更新。');};
+ $('phone').onclick=()=>render('phone');
+ $('back').onclick=()=>render('settings');
+ $('enable').onclick=()=>{wake=true;render('settings','模拟唤醒已开启，点「完成」回到时钟。');};
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')render(phase==='phone'||phase==='consent'?'settings':'clock');});
+ render('keyword');
+})();
+</script>
+</body>
+</html>
