@@ -64,6 +64,11 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
     private lateinit var pageConfig: LinearLayout
     private lateinit var connInfo: TextView
     private lateinit var wifiBtn: TextView
+    private lateinit var colView: LinearLayout
+    private var scanTop = 0
+    private var scanBottom = 0
+    private var configTop = 0
+    private var configBottom = 0
     private var shownQrUrl: String? = null
     private var shownWebText: String? = null
     private var scanPollJob: Job? = null
@@ -94,8 +99,12 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         val dm = activity.resources.displayMetrics
         val minDim = min(dm.widthPixels, dm.heightPixels).toFloat()
         val cardW = min(dpf(520f), minDim * 0.68f).toInt().coerceAtLeast(dp(240))
-        // 圆屏顶部弦宽收窄，顶部留白要大一点，否则标题/关闭会被圆边裁掉
-        val topPad = (minDim * 0.125f).toInt()
+        // 圆屏顶部弦宽收窄：配置页有右上角「关闭」，留白要大；扫码页纯居中内容，可整体上移
+        val topPad = (minDim * 0.12f).toInt()
+        scanTop = (minDim * 0.048f).toInt()
+        scanBottom = (minDim * 0.157f).toInt()
+        configTop = topPad
+        configBottom = (minDim * 0.12f).toInt()
 
         val scroll = ScrollView(activity).apply {
             isFillViewport = true
@@ -105,8 +114,9 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         scrollView = scroll
         val col = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, topPad, 0, (minDim * 0.12f).toInt())
+            setPadding(0, topPad, 0, configBottom)
         }
+        colView = col
         scroll.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(
             scroll,
@@ -205,9 +215,23 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         pageScan.addView(wifiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(10)
         })
-        val skipBtn = button("跳过", false) { hide() }
-        pageScan.addView(skipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
+        val skipBtn = TextView(activity).apply {
+            text = "跳过"
+            gravity = Gravity.CENTER
+            textSize = 13.5f
+            setTextColor(0xFF9FB0C2.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dpf(10f)
+                setColor(0xFF121B27.toInt())
+                setStroke(dp(1), 0xFF223043.toInt())
+            }
+            setPadding(dp(30), dp(10), dp(30), dp(10))
+            isClickable = true
+            setOnClickListener { hide() }
+        }
+        pageScan.addView(skipBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+            gravity = Gravity.CENTER_HORIZONTAL
         })
 
         // ---------------------------------------------------------------- config page
@@ -323,6 +347,7 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         pageConfig.visibility = View.GONE
         pageScan.visibility = View.VISIBLE
         closeBtn.visibility = View.GONE
+        colView.setPadding(0, scanTop, 0, scanBottom)
         scrollView.scrollTo(0, 0)
         refreshWebServer()
         startScanPoll()
@@ -338,6 +363,7 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         pageScan.visibility = View.GONE
         pageConfig.visibility = View.VISIBLE
         closeBtn.visibility = View.VISIBLE
+        colView.setPadding(0, configTop, 0, configBottom)
         scrollView.scrollTo(0, 0)
     }
 
