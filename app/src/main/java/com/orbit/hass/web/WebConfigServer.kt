@@ -7,10 +7,14 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.orbit.hass.data.DeviceCatalog
 import com.orbit.hass.data.EntityBindings
 import com.orbit.hass.data.HassClient
 import com.orbit.hass.data.HassRepository
 import com.orbit.hass.data.ProbeState
+import com.orbit.hass.data.StandbyTimer
+import com.orbit.hass.data.DialPage
+import com.google.gson.Gson
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -53,6 +57,9 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             "<!doctype html><meta charset=\"utf-8\"><h1>Orbit</h1><p>webconfig.html missing</p>"
         }
     }
+
+    @Volatile var savedRevision = 0L
+        private set
 
     @Synchronized
     fun start(): Int {
@@ -184,7 +191,8 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
                     version = cfg.value ?: "",
                     code = cfg.code,
                     err = cfg.error,
-                    states = (states.value ?: emptyList()).map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state) }
+                    sameAccount = username == repo.settings.authUser && code == pin && code.isNotEmpty(),
+                    states = (states.value ?: emptyList()).map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state, com.orbit.hass.data.DeviceFunctions.options(it)) }
                 )
                 o.addProperty("authMode", "password")
                 o.addProperty("username", username)
@@ -196,11 +204,12 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
 
             val effectiveToken = if (token.isNotEmpty()) token else {
                 // Allow reusing the token already stored on the device when probing from the web page.
-                if (pin.isNotEmpty() && code == pin) repo.settings.token else ""
+                if (pin.isNotEmpty() && code == pin && HassClient.normalizeBase(url) == repo.settings.baseUrl) repo.settings.token else ""
             }
             if (effectiveToken.isEmpty()) return error("请填写令牌")
             val res = HassClient.probe(url, effectiveToken)
-            val o = toProbeJson(res.ok, res.resolvedUrl, res.insecureTls, res.version, res.code, res.error, res.states)
+            val o = toProbeJson(res.ok, res.resolvedUrl, res.insecureTls, res.version, res.code, res.error, res.states,
+                effectiveToken == repo.settings.token && code == pin && code.isNotEmpty())
             o.addProperty("authMode", "token")
             o
         } catch (e: Exception) {
@@ -215,7 +224,7 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         version: String,
         code: Int,
         err: String?,
-        states: List<ProbeState>
+        states: List<ProbeState>, sameAccount: Boolean
     ): JsonObject {
         val o = JsonObject()
         o.addProperty("ok", ok)
@@ -225,12 +234,32 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         o.addProperty("code", code)
         if (err != null) o.addProperty("error", err)
         val arr = JsonArray()
+        val rooms = if (sameAccount && resolvedUrl == repo.settings.baseUrl) repo.rooms.value else emptyMap()
+        val gson = Gson()
+        val groups = if (sameAccount && resolvedUrl == repo.settings.baseUrl) repo.groups else emptyMap()
+        val visible = states.mapTo(hashSetOf()) { it.entityId }
         states.forEach { s ->
             arr.add(JsonObject().apply {
                 addProperty("entityId", s.entityId)
+                add("functions", gson.toJsonTree(s.functions))
+                groups[s.entityId]?.firstOrNull { it in visible }?.let { addProperty("group", it) }
+                rooms[s.entityId]?.let {
+                    addProperty("areaId", it.id)
+                    addProperty("areaName", it.name)
+                }
                 addProperty("name", s.name)
                 addProperty("domain", s.domain)
+                addProperty("typeName", DeviceCatalog.names[s.domain] ?: s.domain)
                 addProperty("state", s.state)
+                if (sameAccount && resolvedUrl == repo.settings.baseUrl) {
+                    val live = repo.states.value[s.entityId]
+                    if (s.domain == "climate" && live != null) {
+                        add("modes", Gson().toJsonTree(live.attrList("hvac_modes")))
+                        add("presets", Gson().toJsonTree(live.attrList("preset_modes")))
+                        live.attrNumber("temperature")?.let { addProperty("target", it) }
+                    }
+                    if (s.domain == "light") live?.attrNumber("brightness")?.let { addProperty("brightness", it) }
+                }
             })
         }
         o.add("states", arr)
@@ -249,11 +278,16 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             val tokenExpiresAt = req.get("tokenExpiresAt")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
             val username = req.get("username")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val loginMode = username.isNotEmpty() && accessToken.isNotEmpty()
-            if (!loginMode && token.isEmpty()) token = repo.settings.token
+            val reuse = !loginMode && token.isEmpty()
+            if (reuse) {
+                if (HassClient.normalizeBase(url) != repo.settings.baseUrl) return error("地址已变化，请重新登录")
+                token = repo.settings.token
+            }
             if (url.isEmpty()) return error("请填写地址")
             if (!loginMode && token.isEmpty()) return error("请填写令牌")
             if (loginMode && refreshToken.isEmpty()) return error("登录信息不完整，请重新连接")
             val insecure = req.get("insecureTls")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+            val expectedPages = req.get("expectedPages")?.let { requireNotNull(DialPage.read(it)) }
             val bindings = parseBindings(req.get("bindings")?.takeIf { it.isJsonObject }?.asJsonObject)
             val normalized = HassClient.normalizeBase(url)
 
@@ -262,11 +296,18 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             var err: String? = null
             main.post {
                 try {
-                    if (loginMode) {
+                    if (expectedPages != null && expectedPages != repo.bindings.value.pages) {
+                        err = "圆屏表盘已更改，请刷新网页后重新编辑"
+                        return@post
+                    }
+                    if (reuse) {
+                        repo.updateBindings(bindings)
+                    } else if (loginMode) {
                         repo.saveLogin(normalized, accessToken, refreshToken, tokenExpiresAt, username, bindings, insecure)
                     } else {
                         repo.saveSettings(normalized, token, bindings, insecure)
                     }
+                    savedRevision++
                     saved = true
                 } catch (e: Exception) {
                     err = e.message ?: "保存失败"
@@ -289,6 +330,11 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
     private fun bindingsToJson(b: EntityBindings): JsonObject {
         val o = JsonObject()
         o.addProperty("roomName", b.roomName)
+        o.addProperty("standbySeconds", b.standbySeconds)
+        o.add("pages", Gson().toJsonTree(b.pages))
+        o.add("home", b.home?.let { slots -> JsonArray().apply { slots.forEach { addNullable(this, it) } } } ?: JsonNull.INSTANCE)
+        o.add("aliases", JsonObject().apply { b.aliases.forEach { (id, name) -> addProperty(id, name) } })
+        o.add("favorites", JsonArray().apply { b.favorites.forEach { add(it) } })
         o.add("lights", JsonArray().apply { b.lights.forEach { addNullable(this, it) } })
         o.addProperty("climate", b.climate ?: b.climates.firstOrNull { !it.isNullOrBlank() })
         o.add("climates", JsonArray().apply { b.climates.forEach { addNullable(this, it) } })
@@ -326,14 +372,23 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             }
             return out
         }
-        val legacy = str("climate")
-        var climates = list("climates", 4)
-        var blankets = list("blankets", 2)
+        val previous = repo.bindings.value
+        val favorites = if (j.has("favorites")) j.getAsJsonArray("favorites").mapNotNull {
+            it.takeIf { v -> v.isJsonPrimitive }?.asString?.takeIf { id -> id.contains('.') }
+        }.distinct() else previous.favorites
+        val legacy = if (j.has("climates")) null else str("climate")
+        var climates = if (j.has("climates")) list("climates", maxOf(4, j.getAsJsonArray("climates").size())) else previous.climates
+        val blankets = if (j.has("blankets")) list("blankets", 2) else previous.blankets
         if (legacy != null && climates.all { it == null } && blankets.all { it == null }) {
             // 旧网页/旧客户端只传 climate：放进空调组，运行时按实体能力自适应渲染
             climates = listOf(legacy, null, null, null)
         }
         return EntityBindings(
+            home = if (j.has("home")) EntityBindings.readHome(j.get("home")) else previous.home,
+            aliases = if (j.has("aliases")) EntityBindings.readAliases(j.get("aliases")) else previous.aliases,
+            favorites = favorites,
+            pages = if (j.has("pages")) requireNotNull(DialPage.read(j.get("pages"))) else previous.pages,
+            standbySeconds = StandbyTimer.decode(j.get("standbySeconds"), previous.standbySeconds),
             roomName = str("roomName") ?: d.roomName,
             lights = list("lights", 4),
             climate = legacy?.takeIf { l -> climates.none { it == l } && blankets.none { it == l } },
