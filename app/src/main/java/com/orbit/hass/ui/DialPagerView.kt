@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.text.TextPaint
@@ -20,10 +21,21 @@ import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.orbit.hass.data.DeviceFunctions
+import com.orbit.hass.data.DialFunction
 import android.view.animation.DecelerateInterpolator
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.drawable.DrawableCompat
 import com.orbit.hass.R
+import com.orbit.hass.data.PageSlide
+import com.orbit.hass.data.DialDrag
+import com.orbit.hass.data.DialPage
+import com.orbit.hass.data.DeviceCatalog
 import com.orbit.hass.data.ConnKind
 import com.orbit.hass.data.EntityBindings
 import com.orbit.hass.data.HassRepository
@@ -32,7 +44,6 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -40,7 +51,7 @@ import kotlin.math.sin
 
 /**
  * Self-drawn 800x800 round control surface: ring, hub, four target nodes and pager pills,
- * following the 5-page design (overview / lights / climate / media / environment).
+ * with reorderable device dials and a standalone clock.
  */
 class DialPagerView @JvmOverloads constructor(
     context: Context,
@@ -48,6 +59,7 @@ class DialPagerView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     interface Listener {
+        fun onDevices(id: String? = null)
         fun onOpenSettings()
         fun onToast(msg: String)
     }
@@ -106,7 +118,28 @@ class DialPagerView @JvmOverloads constructor(
     private var cx = 0f
     private var cy = 0f
 
-    private var page = 0
+    private var pages = DialPage.defaults()
+    private var pageIndex = 0
+    private val page get() = pages[pageIndex].code
+    private val pageCount get() = pages.size
+    private val startIndex get() = pages.indexOfFirst { it.code != CLOCK }
+    private var standby = false
+
+    private fun syncPages(next: List<DialPage>) {
+        if (pages === next || pages == next) return
+        dismissPicker()
+        resetTouch()
+        val old = animator
+        animator = null
+        old?.cancel()
+        collapseLightsImmediate()
+        pages = next
+        pageIndex = startIndex
+        offset = pageIndex.toFloat()
+        hits = emptyList()
+        glows.clear()
+    }
+
     private var offset = 0f
     private var animator: ValueAnimator? = null
     private var pressedKey: String? = null
@@ -124,14 +157,21 @@ class DialPagerView @JvmOverloads constructor(
     private var downX = 0f
     private var downY = 0f
     private var downInCircle = false
-    private var dragging = false
+    private var drag: DialDrag? = null
+    private var downHit: Hit? = null
+    private var pressTime = 0L
+    private var pressedId: String? = null
+    private var pressedState: String? = null
     private var longPressAction: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val longPressRunnable = Runnable {
-        val a = longPressAction
-        endPress()
-        a?.invoke()
+        val a = longPressAction?.takeIf { sameTarget() && hits.any { it.key == pressedKey } }
+        resetTouch()
+        if (a != null) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            a()
+        }
         invalidate()
     }
 
@@ -149,7 +189,7 @@ class DialPagerView @JvmOverloads constructor(
     private val path = Path()
 
     init {
-        // 不用硬件层缓存：这台设备（Android 5.1）上硬件层 + saveLayerAlpha 翻页会留下上一帧残影。
+        // Keep the dial on the window canvas without a cached hardware layer.
         setLayerType(LAYER_TYPE_NONE, null)
         isClickable = true
     }
@@ -157,19 +197,21 @@ class DialPagerView @JvmOverloads constructor(
     fun attach(repository: HassRepository, l: Listener) {
         repo = repository
         listener = l
+        syncPages(repo.bindings.value.pages)
         invalidate()
     }
 
     fun setPage(target: Int, animate: Boolean = true) {
-        val t = floorMod(target, PAGES)
-        if (t == page && animator?.isRunning != true) return
-        if (t != page) collapseLightsImmediate()
+        val t = floorMod(target, pageCount)
+        if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
+        if (t != pageIndex) collapseLightsImmediate()
         val from = offset
         var to = t.toFloat()
         val diff = to - from
-        if (diff > PAGES / 2f) to -= PAGES
-        if (diff < -PAGES / 2f) to += PAGES
-        page = t
+        if (diff > pageCount / 2f) to -= pageCount
+        if (diff < -pageCount / 2f) to += pageCount
+        if (pageCount == 2 && abs(diff) == 1f && target != t) to = target.toFloat()
+        pageIndex = t
         // 先摘掉旧动画再 cancel：旧动画的 onAnimationEnd 里看到 animator !== animation 就不会把
         // offset 直接跳到终点，否则快速连续切换时会先闪一下目标页再弹回中间位置（残留上一屏）。
         val old = animator
@@ -182,16 +224,17 @@ class DialPagerView @JvmOverloads constructor(
             return
         }
         val anim = ValueAnimator.ofFloat(from, to)
-        anim.duration = 260
+        anim.duration = (115 + 145 * min(1f, abs(to - from))).toLong()
         anim.interpolator = DecelerateInterpolator()
         anim.addUpdateListener {
+            if (animator !== it) return@addUpdateListener
             offset = it.animatedValue as Float
             invalidate()
         }
         anim.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 if (animator === animation) {
-                    offset = page.toFloat()
+                    offset = pageIndex.toFloat()
                     animator = null
                     invalidate()
                 }
@@ -201,13 +244,28 @@ class DialPagerView @JvmOverloads constructor(
         anim.start()
     }
 
+    val inStandby: Boolean get() = standby || page == CLOCK
+
+    fun enterStandby() {
+        dismissPicker()
+        resetTouch()
+        collapseLightsImmediate()
+        setPage(startIndex, false)
+        standby = true
+        hits = emptyList()
+        invalidate()
+    }
+
     fun handleBack(): Boolean {
+        if (picker != null) { dismissPicker(); return true }
         if (lightsExpanded) {
             setLightsExpanded(false)
             return true
         }
-        if (page != 0) {
-            setPage(0)
+        if (standby || pageIndex != startIndex) {
+            standby = false
+            setPage(startIndex, false)
+            invalidate()
             return true
         }
         return false
@@ -256,59 +314,124 @@ class DialPagerView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- touch
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!::repo.isInitialized) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                dragging = false
-                downInCircle = hypot(event.x - cx, event.y - cy) <= dm(165f)
-                val hit = hits.firstOrNull { it.contains(event.x, event.y, 1.08f) }
-                if (hit != null) {
-                    pressedKey = hit.key
-                    longPressAction = longPressFor(hit)
-                    if (longPressAction != null) handler.postDelayed(longPressRunnable, 480)
-                }
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - downX
-                val dy = event.y - downY
-                if (pressedKey != null && hypot(dx, dy) > dm(12f)) cancelPress()
-                if (pressedKey == null && abs(dx) > dm(16f) && abs(dx) > abs(dy)) dragging = true
-            }
-            MotionEvent.ACTION_UP -> {
-                val dx = event.x - downX
-                val key = pressedKey
-                if (key != null) {
-                    val hit = hits.firstOrNull { it.key == key }
-                    if (hit != null && hit.contains(event.x, event.y, 1.25f)) hit.action()
-                } else if (dragging && abs(dx) > dm(34f) && abs(dx) > abs(event.y - downY)) {
-                    // 温控页：圆内左右滑动切换空调/水暖毯；圆外（外环、边缘）仍翻页
-                    if (page == 2 && downInCircle && climateItems().size > 1) {
-                        stepClimate(if (dx < 0) 1 else -1)
-                    } else {
-                        setPage(page + if (dx < 0) 1 else -1)
-                    }
-                }
-                dragging = false
-                endPress()
-                invalidate()
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                endPress()
-                invalidate()
-            }
+    private fun deviceFor(key: String?): String? {
+        if (key == null) return null
+        val b = repo.bindings.value
+        if (page == 6 && key.startsWith("fn:")) {
+            val spec = pages[pageIndex]
+            if (pages != b.pages) return null
+            val selected = key.substringAfter(':').substringAfter(':')
+            return functions(spec).firstOrNull { it.key == selected && it.type in listOf("power","brightness") }?.entity
         }
-        return true
+        if (page == 0 && key.startsWith("home:")) {
+            val slot = key.substringAfter(':').substringBefore(':').toIntOrNull() ?: return null
+            return pages[pageIndex].bindings(b).homeIds().getOrNull(slot)
+        }
+        if (page == 1 && (key.startsWith("n") || key.startsWith("r"))) {
+            val slot = key.drop(1).toIntOrNull() ?: return null
+            return b.lights.getOrNull(slot)
+        }
+        return null
     }
 
-    private fun cancelPress() {
-        handler.removeCallbacks(longPressRunnable)
-        pressedKey = null
-        longPressAction = null
+    private fun sameTarget() = deviceFor(pressedKey) == pressedId &&
+        (pressedId == null || pressedState == repo.states.value[pressedId]?.state)
+
+    private fun resetTouch() {
+        endPress()
+        drag = null
+        downHit = null
+        pressedId = null
+        pressedState = null
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissPicker()
+        val old = animator
+        animator = null
+        old?.cancel()
+        collapseLightsImmediate()
+        offset = pageIndex.toFloat()
+        resetTouch()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!::repo.isInitialized) return false
+        if (standby) {
+            // Consume the whole wake gesture so a device beneath it never receives the tap.
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                resetTouch()
+                standby = false
+                invalidate()
+            }
+            return true
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetTouch()
+                downX = event.x
+                downY = event.y
+                downInCircle = hypot(event.x - cx, event.y - cy) <= dm(165f)
+                val hit = hits.filter { it.contains(event.x, event.y, 1.08f) }
+                    .minByOrNull { if (it.key == "hub" || it.key == "backdrop") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
+                downHit = hit
+                pressedKey = hit?.key
+                pressedId = deviceFor(pressedKey)
+                val st = repo.states.value[pressedId]
+                pressedState = st?.state
+                pressTime = event.eventTime
+                drag = DialDrag(st?.takeIf { repo.connection.value.kind == ConnKind.CONNECTED && !lightsExpanded })
+                if (hit != null) {
+                    longPressAction = longPressFor(hit)
+                    if (longPressAction != null) handler.postDelayed(longPressRunnable, HOLD_MS)
+                }
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                val motion = drag ?: return true
+                val dx = (event.x - downX) / u
+                val dy = (event.y - downY) / u
+                motion.move(dx, dy)
+                if (motion.mode != DialDrag.Mode.PRESS) {
+                    handler.removeCallbacks(longPressRunnable)
+                    longPressAction = null
+                    pressedKey = null
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    when (motion.mode) {
+                        DialDrag.Mode.PRESS -> {
+                            val hit = hits.firstOrNull { it.key == pressedKey }
+                            if (hit != null && sameTarget() && hit.contains(event.x, event.y, 1.25f)) hit.action()
+                        }
+                        DialDrag.Mode.PAGE -> {
+                            if (abs(dx) > 34f && abs(dx) > abs(dy)) {
+                                val step = if (dx < 0) 1 else -1
+                                if (page == 2 && downInCircle && climateItems().size > 1) stepClimate(step)
+                                else setPage(pageIndex + step)
+                            } else if (animator == null && offset != pageIndex.toFloat()) setPage(pageIndex)
+                        }
+                        DialDrag.Mode.DIM -> {
+                            val id = deviceFor(downHit?.key)
+                            val pct = motion.brightness(repo.states.value[id], repo.connection.value.kind == ConnKind.CONNECTED)
+                            if (id != null && id == pressedId && pct != null)
+                                repo.callService("light", "turn_on", id, mapOf("brightness_pct" to pct))
+                        }
+                        DialDrag.Mode.CANCEL -> Unit
+                    }
+                    resetTouch()
+                } else if (motion.mode == DialDrag.Mode.PAGE && animator == null && !lightsExpanded &&
+                    !(page == 2 && downInCircle && climateItems().size > 1)) {
+                    if (pageCount > 1) offset = pageIndex + motion.travel
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (animator == null && offset != pageIndex.toFloat()) setPage(pageIndex)
+                resetTouch()
+            }
+        }
+        invalidate()
+        return true
     }
 
     private fun endPress() {
@@ -319,6 +442,15 @@ class DialPagerView @JvmOverloads constructor(
 
     private fun longPressFor(hit: Hit): (() -> Unit)? {
         if (hit.key == "hub" || hit.key == "chip") return { listener?.onOpenSettings() }
+        if (page == 6 && hit.key.startsWith("fn:")) {
+            val spec = pages[pageIndex]
+            val slot = hit.key.substringAfter(':').substringBefore(':').toInt()
+            return { if (pages[pageIndex] == spec && pages == repo.bindings.value.pages) changeFunction(spec, slot) }
+        }
+        if (hit.key.startsWith("home:")) {
+            val id = deviceFor(hit.key) ?: return null
+            return { if (deviceFor(hit.key) == id) listener?.onDevices(id) }
+        }
         if (page == 1 && hit.key.startsWith("n")) {
             val idx = hit.key.removePrefix("n").toIntOrNull() ?: return null
             return {
@@ -395,31 +527,37 @@ class DialPagerView @JvmOverloads constructor(
 
         val states = repo.states.value
         val b = repo.bindings.value
-        val animating = animator?.isRunning == true || lightsAnim?.isRunning == true
-        val collecting = !animating && abs(offset - page) < 0.002f
+        syncPages(b.pages)
+        if (standby) {
+            drawClock(canvas)
+            return
+        }
+        val animating = animator != null || lightsAnim != null
+        val collecting = !animating && offset == pageIndex.toFloat()
         val newHits = ArrayList<Hit>()
 
-        val lo = floor(offset).toInt()
-        for (p in intArrayOf(lo, lo + 1)) {
-            val d = p - offset
-            if (abs(d) >= 1f) continue
-            val alpha = (1f - abs(d)).coerceIn(0f, 1f)
+        val lo = PageSlide.first(offset)
+        val seam = PageSlide.seam(offset, width)
+        // No crossfade or offscreen layer. Each pixel belongs to only one page.
+        for (p in lo..lo + 1) {
+            val left = if (p == lo) 0 else seam
+            val right = if (p == lo) seam else width
+            if (right <= left) continue
             canvas.save()
-            canvas.translate(d * w * 0.06f, 0f)
-            var layered = false
-            if (alpha < 0.999f) {
-                canvas.saveLayerAlpha(0f, 0f, w, h, (alpha * 255f).toInt())
-                layered = true
-            }
-            drawPage(canvas, floorMod(p, PAGES), states, b, collecting && p == page, newHits)
-            if (layered) canvas.restore()
+            canvas.clipRect(left, 0, right, height)
+            canvas.translate((if (p == lo) seam - width else seam).toFloat(), 0f)
+            drawPage(canvas, floorMod(p, pageCount), states, b, collecting && p == pageIndex, newHits)
             canvas.restore()
         }
 
-        // 翻页动画进行中箭头/页点/顶部胶囊照常可点，快速连点不会被吞掉。
-        val clickable = collecting || animating
-        drawOverlays(canvas, states, b, clickable, newHits)
-        if (clickable) hits = newHits else hits = emptyList()
+        // Hide the stationary chip and arrows while the moving controls cross their positions.
+        if (animator == null && offset == pageIndex.toFloat()) {
+            drawOverlays(canvas, states, b, true, newHits)
+        } else if (pageCount > 1 && page != CLOCK) {
+            drawDots(canvas, animating, newHits)
+        }
+        hits = newHits
+        drawTouchFeedback(canvas)
     }
 
     private fun drawBackground(canvas: Canvas, w: Float, h: Float) {
@@ -451,6 +589,8 @@ class DialPagerView @JvmOverloads constructor(
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
+        val travel = drag?.takeIf { it.mode == DialDrag.Mode.PAGE }?.travel ?: 0f
+        val cursor = if (travel > 0) 15f - travel * 16f else 45f - travel * 16f
         for (i in 0 until 60) {
             val deg = i * 6f - 90f
             val major = i % 5 == 0
@@ -461,6 +601,10 @@ class DialPagerView @JvmOverloads constructor(
             val s = sin(a).toFloat()
             stroke.strokeWidth = dm(if (major) 2f else 1f)
             stroke.color = if (major) 0x29FFFFFF else 0x12FFFFFF
+            if (travel != 0f && abs(i - cursor) < 4f) {
+                stroke.color = argb((1f - abs(i - cursor) / 4f) * min(1f, abs(travel) * 7f), C.ACCENT2)
+                stroke.strokeWidth = dm(3f)
+            }
             canvas.drawLine(cx + r1 * c, cy + r1 * s, cx + r2 * c, cy + r2 * s, stroke)
         }
     }
@@ -473,11 +617,18 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        when (p) {
-            0 -> drawOverview(canvas, states, b, collect, out)
+        val spec = pages[p]
+        nodeOrder = spec.order
+        when (spec.code) {
+            6 -> drawDevice(canvas, states, b, spec, collect, out)
+            0 -> drawOverview(canvas, states, spec.bindings(b), collect, out)
             1 -> drawLights(canvas, states, b, collect, out)
             2 -> drawClimate(canvas, states, b, collect, out)
             3 -> drawMedia(canvas, states, b, collect, out)
+            CLOCK -> {
+                drawClock(canvas)
+                if (collect) out.add(Hit("clock", cx, cy, dm(407f), dm(407f)) { setPage(startIndex, false) })
+            }
             else -> drawEnv(canvas, states, b, collect, out)
         }
     }
@@ -514,24 +665,13 @@ class DialPagerView @JvmOverloads constructor(
         canvas.drawRect(cx - dm(36f), y - dm(0.5f), cx + dm(36f), y + dm(0.5f), fill)
     }
 
-    private fun drawEnvRow(canvas: Canvas, left: String, right: String, baseline: Float) {
-        setText(dm(21.6f), 0xFFE9F1F9.toInt())
-        val w1 = textPaint.measureText(left)
-        setText(dm(13f), 0xFF7F8F9F.toInt(), 0.02f)
-        val w2 = textPaint.measureText(right)
-        val gap = dm(10f)
-        val start = cx - (w1 + gap + w2) / 2f
-        setText(dm(21.6f), 0xFFE9F1F9.toInt())
-        canvas.drawText(left, start + w1 / 2f, baseline, textPaint)
-        setText(dm(13f), 0xFF7F8F9F.toInt(), 0.02f)
-        canvas.drawText(right, start + w1 + gap + w2 / 2f, baseline + dm(1f), textPaint)
-    }
+    private var nodeOrder = listOf(0,1,2,3)
 
     private fun drawNode(
         canvas: Canvas,
         key: String,
-        centerX: Float,
-        centerY: Float,
+        originalX: Float,
+        originalY: Float,
         color: Int,
         label: String,
         status: String,
@@ -543,13 +683,19 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
+        val logical = (if (originalY < cy) 0 else 2) + (if (originalX < cx) 0 else 1)
+        val physical = nodeOrder.indexOf(logical)
+        val centerX = cx + if (physical % 2 == 0) -abs(originalX-cx) else abs(originalX-cx)
+        val centerY = cy + if (physical < 2) -abs(originalY-cy) else abs(originalY-cy)
+        val lit = active && iconRes == R.drawable.ic_light
+        val strength = if (iconRes == R.drawable.ic_light) glow(key, active) else if (active) 1f else 0f
         val radius = dm(69.6f)
         val rr = if (pressedKey == key) radius * 0.955f else radius
         fill.style = Paint.Style.FILL
-        if (active) {
+        if (strength > 0f) {
             fill.shader = RadialGradient(
                 centerX, centerY, rr * 1.72f,
-                intArrayOf(argb(0.30f, color), argb(0.08f, color), 0x00000000),
+                intArrayOf(argb(0.30f * strength, color), argb(0.08f * strength, color), 0x00000000),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -560,6 +706,13 @@ class DialPagerView @JvmOverloads constructor(
                 floatArrayOf(0f, 0.72f),
                 Shader.TileMode.CLAMP
             )
+            if (iconRes == R.drawable.ic_light) {
+                fill.shader = RadialGradient(
+                    centerX, centerY - rr * 0.38f, rr * 1.45f,
+                    intArrayOf(argb(strength, 0x86561B), argb(strength, 0x503615), argb(strength, 0x261F19)),
+                    floatArrayOf(0f, 0.64f, 1f), Shader.TileMode.CLAMP
+                )
+            }
             canvas.drawCircle(centerX, centerY, rr, fill)
         } else {
             fill.shader = null
@@ -569,7 +722,7 @@ class DialPagerView @JvmOverloads constructor(
         fill.shader = null
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
-        stroke.color = if (active) argb(0.46f, color) else 0x14FFFFFF
+        stroke.color = if (active) argb(0.85f, color) else 0x14FFFFFF
         stroke.strokeWidth = dm(1.2f)
         canvas.drawCircle(centerX, centerY, rr, stroke)
 
@@ -580,19 +733,19 @@ class DialPagerView @JvmOverloads constructor(
             drawCentered(canvas, value, centerX, centerY + dm(24f), rr * 1.5f)
         } else {
             if (iconRes != null) {
-                val d = icon(iconRes)
+                val d = icon(if (lit) R.drawable.ic_light_on else iconRes)
                 if (d != null) {
-                    DrawableCompat.setTint(d, if (active) color else argb(0.72f, 0xFF93A1B0.toInt()))
+                    DrawableCompat.setTint(d, if (lit) 0xFFFFDF7A.toInt() else if (active) color else C.LABEL)
                     val isz = dm(36f).roundToInt()
-                    val top = (centerY - dm(20f) - isz / 2f).roundToInt()
+                    val top = (centerY - dm(25f) - isz / 2f).roundToInt()
                     d.setBounds((centerX - isz / 2f).roundToInt(), top, (centerX + isz / 2f).roundToInt(), top + isz)
                     d.draw(canvas)
                 }
             }
-            setText(dm(14.4f), if (active) C.ON_LABEL else C.LABEL, 0.04f)
-            drawCentered(canvas, label, centerX, centerY + dm(12f), rr * 1.55f)
-            setText(dm(11.6f), if (active) color else C.TEXT3, 0.04f)
-            drawCentered(canvas, status, centerX, centerY + dm(29f), rr * 1.55f)
+            setText(dm(17f), if (active) C.TEXT else C.LABEL, 0.02f, 1)
+            drawCentered(canvas, label, centerX, centerY + dm(18f), rr * 1.61f)
+            setText(dm(14.5f), if (lit) 0xFFFFE18C.toInt() else if (active) color else C.LABEL, 0f, 1)
+            drawCentered(canvas, status, centerX, centerY + dm(41f), rr * 1.48f)
         }
 
         if (collect && action != null) {
@@ -655,6 +808,246 @@ class DialPagerView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- pages
 
+    private fun drawClock(canvas: Canvas) {
+        val cal = Calendar.getInstance()
+        val sec = cal.get(Calendar.SECOND)
+        val angle = Math.toRadians((6 * sec - 90).toDouble())
+        val px = cx + dm(338f) * cos(angle).toFloat()
+        val py = cy + dm(338f) * sin(angle).toFloat()
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.shader = null
+        stroke.strokeWidth = dm(2f)
+        stroke.color = 0x1F8BBBE4
+        canvas.drawCircle(cx, cy, dm(338f), stroke)
+        val ring = RectF(cx - dm(338f), cy - dm(338f), cx + dm(338f), cy + dm(338f))
+        for (i in 0..23) {
+            val fade = 1f - i / 24f
+            stroke.color = argb(fade * fade, C.ACCENT2)
+            stroke.strokeWidth = dm(1f + fade * 3f)
+            canvas.drawArc(ring, sec * 6f - 90f - (i + 1) * 3f, 3f, false, stroke)
+        }
+        fill.style = Paint.Style.FILL
+        fill.shader = RadialGradient(px, py, dm(27f), 0xAA5EDBFF.toInt(), 0x005EDBFF, Shader.TileMode.CLAMP)
+        canvas.drawCircle(px, py, dm(27f), fill)
+        fill.shader = null
+        fill.color = 0xFFD1FAFF.toInt()
+        canvas.drawCircle(px, py, dm(6.5f), fill)
+        setText(dm(164f), C.TEXT, 0.01f, 3)
+        drawCentered(canvas, String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE)), cx, cy + dm(33f), dm(565f))
+        val day = C.WEEK[cal.get(Calendar.DAY_OF_WEEK) - 1]
+        setText(dm(26f), C.LABEL, 0.10f)
+        drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日   $day",
+            cx, cy + dm(110f), dm(456f))
+
+    }
+
+    private fun drawTouchFeedback(canvas: Canvas) {
+        val motion = drag ?: return
+        val hit = downHit ?: return
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        if (motion.mode == DialDrag.Mode.DIM) {
+            val id = deviceFor(hit.key)
+            val valid = id == pressedId && repo.connection.value.kind == ConnKind.CONNECTED &&
+                repo.states.value[id]?.state == "on"
+            val r = dm(144f)
+            fill.shader = null
+            fill.color = 0xFF131B25.toInt()
+            canvas.drawCircle(cx, cy, r, fill)
+            stroke.color = 0x33FFCD73
+            stroke.strokeWidth = dm(7f)
+            canvas.drawArc(cx-r, cy-r, cx+r, cy+r, 135f, 270f, false, stroke)
+            if (valid) {
+                stroke.color = 0xFFFFD276.toInt()
+                canvas.drawArc(cx-r, cy-r, cx+r, cy+r, 135f, motion.percent * 2.7f, false, stroke)
+            }
+            setText(dm(19f), C.LABEL)
+            drawCentered(canvas, "亮度预览", cx, cy - dm(56f), dm(185f))
+            setText(dm(58f), 0xFFFFDC94.toInt(), 0f, 1)
+            drawCentered(canvas, if (valid) "${motion.percent}%" else "—", cx, cy + dm(19f), dm(230f))
+            setText(dm(17f), C.LABEL)
+            drawCentered(canvas, if (valid) "松开应用 · 横移取消" else "已取消", cx, cy + dm(72f), dm(202f))
+        } else if (motion.mode == DialDrag.Mode.PRESS && pressedKey != null) {
+            val elapsed = (SystemClock.uptimeMillis() - pressTime).coerceAtLeast(0)
+            val hold = longPressAction != null
+            val progress = (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
+            val r = min(hit.rx, hit.ry)
+            if (r < dm(40f) || hit.key == "backdrop" || hit.key == "clock") return
+            val x = hit.centerX
+            val y = hit.centerY
+            stroke.strokeWidth = dm(3.5f)
+            stroke.color = if (pressedState == "on") 0xFFFFDB82.toInt() else C.ACCENT2
+            canvas.drawArc(x-r, y-r, x+r, y+r, -90f, if (hold) 360f * progress else 360f, false, stroke)
+            if (hold && progress < 1f) postInvalidateOnAnimation()
+        }
+    }
+
+    private data class Glow(val id: String, val on: Boolean, val since: Long)
+    private val glows = mutableMapOf<String, Glow>()
+
+    // Only HA-confirmed state changes trigger the light-up animation.
+    private fun glow(key: String, active: Boolean): Float {
+        if (animator != null || drag?.mode == DialDrag.Mode.PAGE) return if (active) 1f else 0f
+        val id = deviceFor(key) ?: return if (active) 1f else 0f
+        val now = SystemClock.uptimeMillis()
+        val slot = if (key.startsWith("home:")) key.substringBeforeLast(':').substringBeforeLast(':') else key
+        val last = glows[slot]
+        if (last == null || last.id != id || last.on != active) {
+            val animate = last?.id == id && repo.connection.value.kind == ConnKind.CONNECTED
+            glows[slot] = Glow(id, active, if (animate) now else now - 240)
+        }
+        val t = ((now - glows.getValue(slot).since) / 240f).coerceIn(0f, 1f)
+        if (t < 1f) postInvalidateOnAnimation()
+        val eased = t * t * (3f - 2f * t)
+        return if (active) eased else 1f - eased
+    }
+
+    var onPickerChanged: (() -> Unit)? = null
+    val choosingFunction get() = picker != null
+
+    fun cancelForVoice() {
+        if (drag?.mode == DialDrag.Mode.PAGE && animator == null) setPage(pageIndex, false)
+        resetTouch()
+    }
+
+    private var picker: View? = null
+
+    private fun dismissPicker() {
+        picker?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        val visible = picker != null
+        picker = null
+        if (visible) onPickerChanged?.invoke()
+    }
+
+    private fun pick(title: String, items: List<String>, select: (Int) -> Unit) {
+        val root = parent as? ViewGroup ?: return
+        dismissPicker()
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(C.BG_EDGE)
+            isClickable = true
+        }
+        fun row(label: String, color: Int) = TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, dm(27f))
+            setTextColor(color)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            minHeight = dm(83f).roundToInt()
+        }
+        val width = dm(486f).roundToInt()
+        panel.addView(row(title, C.ACCENT2), width, -2)
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        items.forEachIndexed { i, label ->
+            list.addView(row(label, C.TEXT).apply {
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                setOnClickListener {
+                    if (picker === panel) {
+                        dismissPicker()
+                        select(i)
+                    }
+                }
+            }, -1, -2)
+        }
+        panel.addView(ScrollView(context).apply { addView(list) }, width, dm(420f).roundToInt())
+        panel.addView(row("返回", C.ACCENT).apply { setOnClickListener { dismissPicker() } }, width, -2)
+        picker = panel
+        onPickerChanged?.invoke()
+        root.addView(panel, -1, -1)
+    }
+
+    private fun functions(spec: DialPage) = DeviceFunctions.all(spec.entity, repo.states.value, repo.groups)
+
+    private fun changeFunction(spec: DialPage, i: Int) {
+        val choices = functions(spec)
+        val labels = choices.map { (if (it.key == spec.slots[i]) "✓  " else "") + it.label }
+        pick("更换功能", labels + "留空") { index ->
+            val b = repo.bindings.value
+            if (pages != b.pages || pages[pageIndex] != spec) return@pick
+            val key = choices.getOrNull(index)?.key
+            if (key != null && functions(spec).none { it.key == key }) {
+                listener?.onToast("设备已变化，请重新选择")
+                return@pick
+            }
+            val updated = spec.withSlot(i, key)
+            if (updated == spec) return@pick
+            pages = pages.toMutableList().also { it[pageIndex] = updated }
+            hits = emptyList()
+            repo.updateBindings(b.copy(pages = pages))
+            invalidate()
+            listener?.onToast("已保存")
+        }
+    }
+
+    private fun useFunction(spec: DialPage, i: Int, fn: DialFunction?) {
+        if (pages != repo.bindings.value.pages || pages[pageIndex] != spec) return
+        if (fn == null) {
+            changeFunction(spec, i)
+            return
+        }
+        if (fn.choices.isEmpty() || repo.connection.value.kind != ConnKind.CONNECTED) {
+            listener?.onToast(if (repo.connection.value.kind == ConnKind.CONNECTED) fn.status.ifBlank { "暂无操作" } else "未连接")
+            return
+        }
+        fun send(a: DeviceCatalog.Action) {
+            val live = functions(spec).firstOrNull { it.key == fn.key }
+            if (repo.connection.value.kind != ConnKind.CONNECTED || pages != repo.bindings.value.pages ||
+                pages[pageIndex] != spec || live == null || a !in live.choices) {
+                listener?.onToast("状态已变化，请重试")
+                return
+            }
+            repo.callService(fn.entity.substringBefore('.'), a.service, fn.entity, a.data)
+        }
+        if (fn.choices.size == 1 && fn.type !in listOf("mode","temperature","fan","swing","preset","select"))
+            send(fn.choices.single())
+        else pick(fn.label, fn.choices.map { it.label }) { send(fn.choices[it]) }
+    }
+
+    private fun drawDevice(canvas: Canvas, states: Map<String,HassState>, b: EntityBindings,
+                           spec: DialPage, collect: Boolean, out: MutableList<Hit>) {
+        val st = states[spec.entity]
+        val online = repo.connection.value.kind == ConnKind.CONNECTED
+        drawHubBase(canvas)
+        setText(dm(37f), C.TEXT, 0.02f, 1)
+        drawCentered(canvas, spec.title.ifBlank { b.name(spec.entity, st) }, cx, cy - dm(3f), dm(245f))
+        setText(dm(22f), if (online && DeviceCatalog.active(st)) C.ACCENT2 else C.TEXT2)
+        val status = if (st?.domain == "climate") modeName(st.state) else DeviceCatalog.status(st)
+        drawCentered(canvas, if (online) status else "未连接", cx, cy + dm(44f), dm(205f))
+        val options = DeviceFunctions.all(spec.entity, states, repo.groups).associateBy { it.key }
+        spec.slots.forEachIndexed { i, key ->
+            val fn = options[key]
+            val light = fn?.entity?.startsWith("light.") == true
+            val glyph = when (fn?.type) {
+                null -> null
+                "fan", "speed", "swing", "oscillate" -> R.drawable.ic_fan
+                "temperature" -> R.drawable.ic_heat
+                "mode" -> R.drawable.ic_ac
+                "media_play" -> R.drawable.ic_play
+                "media_pause" -> R.drawable.ic_pause
+                "media_next_track" -> R.drawable.ic_next
+                "media_previous_track" -> R.drawable.ic_prev
+                "volume_up", "volume_down" -> R.drawable.ic_vol
+                "preset" -> R.drawable.ic_sleep
+                "power" -> if (light) R.drawable.ic_light else R.drawable.ic_power
+                else -> if (light) R.drawable.ic_light else if (fn.entity.startsWith("cover.")) R.drawable.ic_curtain else R.drawable.ic_home
+            }
+            val text = when {
+                fn == null -> "长按选择"
+                !online -> "未连接"
+                else -> fn.status
+            }
+            drawNode(canvas, "fn:$i:$key", cx + dm(if (i%2 == 0) -167.2f else 167.2f),
+                cy + dm(if (i < 2) -167.2f else 167.2f), if (light) C.ORANGE else C.ACCENT,
+                fn?.label ?: if (key == null) "＋" else "不可用", text, online && fn?.active == true, glyph,
+                action = { useFunction(spec, i, fn) }, collect = collect, out = out)
+        }
+    }
+
     private fun drawOverview(
         canvas: Canvas,
         states: Map<String, HassState>,
@@ -662,95 +1055,75 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        val lights = lightsOf(b, states)
-        val mainLight = lights[0]
-        val cover = b.cover?.let { states[it] }
-        val media = b.mediaPlayer?.let { states[it] }
-
         drawHubBase(canvas)
 
-        val cal = Calendar.getInstance()
-        val time = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
-        val week = C.WEEK[cal.get(Calendar.DAY_OF_WEEK) - 1]
-        val date = "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 $week"
-
-        setText(dm(14f), C.TEXT2, 0.3f)
-        drawCentered(canvas, b.roomName.ifBlank { "客厅" }, cx, cy - dm(72f), dm(220f))
-        setText(dm(72f), C.TEXT, 0.02f, 3)
-        drawCentered(canvas, time, cx, cy + dm(2f), dm(250f))
-        setText(dm(15.6f), 0xFF93A3B4.toInt(), 0.06f)
-        drawCentered(canvas, date, cx, cy + dm(34f), dm(240f))
-        drawDivider(canvas, cy + dm(48f))
-        drawEnvRow(canvas, tempText(states, b), "湿度 ${humidityText(states, b)}", cy + dm(72f))
+        setText(dm(40f), C.TEXT, 0.04f, 1)
+        drawCentered(canvas, b.roomName.ifBlank { "客厅" }, cx, cy - dm(2f), dm(239f))
+        setText(dm(19f), 0xFFB3CFEB.toInt(), 0.07f)
+        drawCentered(canvas, "设备库  ›", cx, cy + dm(44f), dm(194f))
 
         val xL = cx - dm(167.2f)
         val xR = cx + dm(167.2f)
         val yT = cy - dm(167.2f)
         val yB = cy + dm(167.2f)
 
-        // main light
-        drawNode(
-            canvas, "n0", xL, yT, C.LIGHT_COLORS[0], mainLight?.friendlyName ?: "主灯",
-            if (mainLight == null) "未绑定" else lightStatus(mainLight), mainLight?.state == "on",
-            R.drawable.ic_light,
-            action = { if (mainLight != null) toggleLight(mainLight) else listener?.onOpenSettings() },
-            collect = collect, out = out
-        )
-
-        // thermostats: aggregate all bound ACs + blankets; tapping jumps to the climate page
-        val thermoIds = b.climateIds()
-        val thermoStates = thermoIds.mapNotNull { states[it] }
-        val hasAc = thermoIds.any { !EntityBindings.isBlanket(states[it]) }
-        val hasBlanket = thermoIds.any { EntityBindings.isBlanket(states[it]) }
-        val thermoTitle = if (hasAc && hasBlanket) "温控" else if (hasBlanket && !hasAc) "水暖毯" else "空调"
-        val running = thermoStates.filter { it.state != "off" && it.state != "unavailable" && it.state != "unknown" }
-        val thermoOn = running.isNotEmpty()
-        val thermoStatus = when {
-            thermoIds.isEmpty() -> "未绑定"
-            thermoIds.size == 1 -> {
-                val only = states[thermoIds[0]]
-                when {
-                    only == null || only.state == "unavailable" -> "离线"
-                    only.state == "off" -> "已关"
-                    EntityBindings.isBlanket(only) -> "加热 ${targetTempText(only)}"
-                    else -> "${modeName(only.state)} ${targetTempText(only)}"
+        val online = repo.connection.value.kind == ConnKind.CONNECTED
+        b.homeIds().forEachIndexed { i, id ->
+            val st = states[id]
+            val domain = id?.substringBefore('.')
+            val active = online && DeviceCatalog.active(st)
+            val service = if (online) DeviceCatalog.quickService(st) else null
+            val key = "home:$i:$id:$service"
+            val glyph = when (domain) {
+                "light" -> R.drawable.ic_light
+                "climate" -> R.drawable.ic_ac
+                "cover" -> R.drawable.ic_curtain
+                "media_player" -> R.drawable.ic_speaker
+                "fan" -> R.drawable.ic_fan
+                "switch", "input_boolean" -> R.drawable.ic_power
+                null -> when (i) {
+                    0 -> R.drawable.ic_light
+                    1 -> R.drawable.ic_ac
+                    2 -> R.drawable.ic_curtain
+                    else -> R.drawable.ic_speaker
                 }
+                else -> R.drawable.ic_home
             }
-            running.isEmpty() -> "全部已关"
-            else -> "${running.size}/${thermoIds.size} 运行"
+            val tint = when (domain) {
+                "light" -> 0xFFFFCA61.toInt()
+                "climate" -> if (st?.state == "heat") C.ORANGE else 0xFF5CC8FF.toInt()
+                "cover" -> 0xFF9D8CFF.toInt()
+                else -> C.GREEN
+            }
+            val name = when {
+                id != null -> b.name(id, st)
+                b.home == null && b.favorites.isEmpty() -> listOf("主灯","温控","窗帘","音箱")[i]
+                else -> "添加设备"
+            }
+            val status = when {
+                id == null -> "未绑定"
+                !online -> "未连接"
+                st == null -> "未找到"
+                domain == "light" -> lightStatus(st)
+                domain == "media_player" -> mediaStatus(st)
+                domain == "climate" && active -> modeName(st.state) + " " + targetTempText(st)
+                domain == "cover" && active -> st.attrNumber("current_position")?.let {
+                    "开 · ${it.roundToInt()}%"
+                } ?: DeviceCatalog.status(st)
+                else -> DeviceCatalog.status(st)
+            }
+            drawNode(canvas, key, if (i % 2 == 0) xL else xR, if (i < 2) yT else yB,
+                tint, name, status, active, glyph, action = {
+                    if (deviceFor(key) == id) {
+                        when {
+                            id == null -> listener?.onOpenSettings()
+                            service == null -> listener?.onDevices(id)
+                            service == DeviceCatalog.quickService(repo.states.value[id]) ->
+                                repo.callService(id.substringBefore('.'), service, id)
+                        }
+                    }
+                }, collect = collect, out = out)
         }
-        val thermoColor = when {
-            !thermoOn -> 0xFF5CC8FF.toInt()
-            running.any { !EntityBindings.isBlanket(it) } -> 0xFF5CC8FF.toInt()
-            else -> modeColor("heat")
-        }
-        drawNode(
-            canvas, "n1", xR, yT, thermoColor, thermoTitle, thermoStatus, thermoOn,
-            R.drawable.ic_ac,
-            action = { if (thermoIds.isNotEmpty()) setPage(2) else listener?.onOpenSettings() },
-            collect = collect, out = out
-        )
-
-        // curtain
-        val coverOpen = cover?.state == "open" || cover?.state == "opening"
-        val coverPos = cover?.attrNumber("current_position")?.roundToInt()?.coerceIn(0, 100)
-        val coverStatus = when {
-            cover == null -> "未绑定"
-            coverOpen -> "开 · ${coverPos ?: 100}%"
-            else -> "已合"
-        }
-        drawNode(
-            canvas, "n2", xL, yB, 0xFF9D8CFF.toInt(), "窗帘", coverStatus, coverOpen, R.drawable.ic_curtain,
-            action = { if (cover != null) toggleCover(cover, coverOpen) else listener?.onOpenSettings() },
-            collect = collect, out = out
-        )
-
-        // speaker
-        drawNode(
-            canvas, "n3", xR, yB, C.GREEN, "音箱", mediaStatus(media), media?.state == "playing", R.drawable.ic_speaker,
-            action = { if (media != null) repo.callService("media_player", "media_play_pause", media.entityId) else listener?.onOpenSettings() },
-            collect = collect, out = out
-        )
 
         // scenes
         val sceneIcons = intArrayOf(R.drawable.ic_home, R.drawable.ic_movie, R.drawable.ic_sleep)
@@ -758,8 +1131,8 @@ class DialPagerView @JvmOverloads constructor(
         b.scenes.forEachIndexed { i, id ->
             if (id != null) {
                 val st = states[id]
-                val nm = (st?.friendlyName ?: id.substringAfter('.')).take(5)
-                scenePills.add(Pill("s$i", nm, sceneIcons[i % 3], id == lastSceneId) {
+                val nm = (b.aliases[id] ?: st?.friendlyName ?: id.substringAfter('.')).take(5)
+                scenePills.add(Pill("s$i:$id", nm, sceneIcons[i % 3], id == lastSceneId) {
                     lastSceneId = id
                     repo.callService("scene", "turn_on", id)
                 })
@@ -777,7 +1150,8 @@ class DialPagerView @JvmOverloads constructor(
     ) {
         val lights = lightsOf(b, states)
         val bound = lights.filterNotNull()
-        val onLights = bound.filter { it.state == "on" }
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val onLights = bound.filter { connected && it.state == "on" }
         val avg = if (onLights.isEmpty()) 0 else onLights.map { lightPct(it) }.average().roundToInt()
 
         if (lightsExpanded || lightsT > 0.001f) {
@@ -787,12 +1161,12 @@ class DialPagerView @JvmOverloads constructor(
             setText(dm(14f), C.TEXT2, 0.3f)
             drawCentered(canvas, "灯光", cx, cy - dm(56f), dm(220f))
             setText(dm(43f), C.TEXT, 0.02f, 3)
-            drawCentered(canvas, if (bound.isEmpty()) "未绑定" else "${onLights.size} 盏已开", cx, cy - dm(4f), dm(250f))
+            drawCentered(canvas, if (!connected) "未连接" else if (bound.isEmpty()) "未绑定" else "${onLights.size} 盏已开", cx, cy - dm(4f), dm(250f))
             drawDivider(canvas, cy + dm(22f))
             setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
             drawCentered(canvas, if (onLights.isEmpty()) "平均亮度 —" else "平均亮度 $avg%", cx, cy + dm(48f), dm(230f))
             setText(dm(11.6f), C.TEXT3, 0.08f)
-            drawCentered(canvas, "轻点展开", cx, cy + dm(76f), dm(200f))
+            drawCentered(canvas, "点此展开 · 上下滑动亮灯调光", cx, cy + dm(76f), dm(200f))
 
             val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
             val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
@@ -805,14 +1179,14 @@ class DialPagerView @JvmOverloads constructor(
                 }
                 drawNode(
                     canvas, "n$i", xs[i], ys[i], C.LIGHT_COLORS[i],
-                    st?.friendlyName ?: "灯光 ${i + 1}", status, st?.state == "on", R.drawable.ic_light,
+                    b.lights.getOrNull(i)?.let { b.name(it, st) } ?: "灯光 ${i + 1}", status, repo.connection.value.kind == ConnKind.CONNECTED && st?.state == "on", R.drawable.ic_light,
                     action = { if (st != null) toggleLight(st) else listener?.onOpenSettings() },
                     collect = collect, out = out
                 )
             }
         }
 
-        val ids = bound.map { it.entityId }
+        val ids = bound.filter { DeviceCatalog.available(it) }.map { it.entityId }.distinct()
         drawPills(
             canvas,
             listOf(
@@ -873,7 +1247,7 @@ class DialPagerView @JvmOverloads constructor(
         val headerBase = top + dm(37f)
         setText(dm(15.2f), C.ON_LABEL, 0.05f, 1)
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(if (rows.isEmpty()) "灯光 · 未绑定" else "灯光 · $onCount 盏已开", hx, headerBase, textPaint)
+        canvas.drawText(if (repo.connection.value.kind != ConnKind.CONNECTED) "灯光 · 未连接" else if (rows.isEmpty()) "灯光 · 未绑定" else "灯光 · $onCount 盏已开", hx, headerBase, textPaint)
         textPaint.textAlign = Paint.Align.CENTER
 
         // 收起 pill
@@ -902,13 +1276,13 @@ class DialPagerView @JvmOverloads constructor(
         } else {
             rows.forEach { (slot, id, st) ->
                 val color = C.LIGHT_COLORS[slot % C.LIGHT_COLORS.size]
-                val on = st?.state == "on"
+                val on = repo.connection.value.kind == ConnKind.CONNECTED && st?.state == "on"
                 val rowRect = RectF(left + dm(18f), y, right - dm(18f), y + rowH)
                 val pressed = pressedKey == "r$slot"
 
                 fill.style = Paint.Style.FILL
                 fill.color = when {
-                    on -> argb(if (pressed) 0.17f else 0.09f, color)
+                    on -> argb(if (pressed) 0.36f else 0.22f, 0xFFFFCD54.toInt())
                     pressed -> 0x16FFFFFF
                     else -> 0x0AFFFFFF
                 }
@@ -923,7 +1297,7 @@ class DialPagerView @JvmOverloads constructor(
                 fill.style = Paint.Style.FILL
                 fill.color = if (on) argb(0.20f, color) else 0x12FFFFFF
                 canvas.drawCircle(ix, rcy, dm(19f), fill)
-                val d = icon(R.drawable.ic_light)
+                val d = icon(if (on) R.drawable.ic_light_on else R.drawable.ic_light)
                 if (d != null) {
                     DrawableCompat.setTint(d, if (on) color else 0xFF93A1B0.toInt())
                     val isz = dm(22f).roundToInt()
@@ -937,8 +1311,8 @@ class DialPagerView @JvmOverloads constructor(
                 // 名称 + 状态
                 val tx = rowRect.left + dm(64f)
                 val textMax = (rowRect.right - dm(76f)) - tx
-                val nm = st?.friendlyName ?: "灯光 ${slot + 1}"
-                setText(dm(15.2f), if (on) C.ON_LABEL else C.LABEL, 0.02f, if (on) 1 else 0)
+                val nm = b.name(id, st)
+                setText(dm(19f), if (on) C.ON_LABEL else C.LABEL, 0.02f, if (on) 1 else 0)
                 textPaint.textAlign = Paint.Align.LEFT
                 if (textPaint.measureText(nm) > textMax) {
                     canvas.drawText(TextUtils.ellipsize(nm, textPaint, textMax, TextUtils.TruncateAt.END).toString(), tx, rcy - dm(3f), textPaint)
@@ -946,7 +1320,7 @@ class DialPagerView @JvmOverloads constructor(
                     canvas.drawText(nm, tx, rcy - dm(3f), textPaint)
                 }
                 val usable = st != null && st.state != "unavailable" && st.state != "unknown"
-                setText(dm(12.4f), if (on) color else C.TEXT3, 0.04f)
+                setText(dm(16f), if (on) color else C.LABEL, 0.04f)
                 textPaint.textAlign = Paint.Align.LEFT
                 val status = when {
                     st == null || id.isBlank() -> "不可用"
@@ -998,11 +1372,11 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        val items = climateItems(b, states)
+        val items = climateItems(b)
         if (items.isNotEmpty()) climateIndex = climateIndex.coerceIn(0, items.size - 1) else climateIndex = 0
         val item = items.getOrNull(climateIndex)
         val climate = item?.id?.let { states[it] }
-        val blanket = item != null && (climate?.let { EntityBindings.isBlanket(it) } ?: item.blanket)
+        val hasPresets = !climate?.attrList("preset_modes").isNullOrEmpty()
         val mode = climate?.state ?: "off"
         val offline = item != null && (climate == null || climate.state == "unavailable" || climate.state == "unknown")
         val target = climate?.attrNumber("temperature")
@@ -1014,7 +1388,7 @@ class DialPagerView @JvmOverloads constructor(
             val dotY = cy - dm(94f)
             val d = dm(5.6f)
             val onW = dm(16f)
-            val gap = dm(6.5f)
+            val gap = dm(20f)
             val widths = FloatArray(items.size) { i -> if (i == climateIndex) onW else d }
             val totalW = widths.sum() + gap * (items.size - 1)
             var x = cx - totalW / 2f
@@ -1033,7 +1407,7 @@ class DialPagerView @JvmOverloads constructor(
 
         // 设备名：中等字重、仅名字本身
         setText(dm(15f), 0xFFD3DEE9.toInt(), 0.05f, 1)
-        val title = if (item == null) "温控" else (climate?.friendlyName?.takeIf { it.isNotBlank() } ?: item.id)
+        val title = if (item == null) "温控" else b.name(item.id, climate)
         drawEllipsizedCentered(canvas, title, cy - dm(56f), dm(226f))
 
         val t = if (item != null && !offline) target else null
@@ -1072,10 +1446,10 @@ class DialPagerView @JvmOverloads constructor(
             val curText = when {
                 offline -> "--"
                 else -> climate?.attrNumber("current_temperature")?.let { "${fmtTemp(it)}°C" }
-                    ?: if (blanket) "--" else tempText(states, b)
+                    ?: if (hasPresets) "--" else tempText(states, b)
             }
-            val rightLabel = if (blanket) "预设" else "湿度"
-            val rightText = if (offline) "--" else if (blanket) {
+            val rightLabel = if (hasPresets) "预设" else "湿度"
+            val rightText = if (offline) "--" else if (hasPresets) {
                 climate?.attrString("preset_mode")?.takeIf { it.isNotBlank() } ?: "—"
             } else {
                 climate?.attrNumber("current_humidity")?.let { "${fmtNum(it)}%" } ?: humidityText(states, b)
@@ -1096,73 +1470,28 @@ class DialPagerView @JvmOverloads constructor(
 
         val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
-        if (blanket) {
-            // 水暖毯：只有 加热/关 + 预设（普通/除螨）
-            val presets = climate?.attrList("preset_modes").orEmpty()
-            val p0 = presets.getOrNull(0) ?: "普通"
-            val p1 = presets.getOrNull(1) ?: "除螨"
-            val curPreset = climate?.attrString("preset_mode")
-            val on = climate != null && !offline && mode != "off"
-            drawNode(
-                canvas, "n0", xs[0], ys[0], modeColor("heat"), "加热",
-                if (climate == null) "未绑定" else if (offline) "不可用" else if (mode == "heat") "运行中" else "未运行",
-                climate != null && !offline && mode == "heat", R.drawable.ic_heat,
-                action = { if (climate != null && !offline) setHvacMode("heat") else if (climate == null) listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
-            drawNode(
-                canvas, "n1", xs[1], ys[1], 0xFF5CC8FF.toInt(), "电源",
-                if (climate == null) "未绑定" else if (offline) "不可用" else if (on) "运行中" else "已关",
-                on, R.drawable.ic_power,
-                action = { if (climate != null && !offline) togglePower() else if (climate == null) listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
-            drawNode(
-                canvas, "n2", xs[2], ys[2], 0xFF9D8CFF.toInt(), p0,
-                if (climate == null) "未绑定" else if (offline) "不可用" else if (curPreset == p0) "已选" else "未选",
-                climate != null && !offline && curPreset == p0, R.drawable.ic_sleep,
-                action = { if (climate != null && !offline) setPreset(p0) else if (climate == null) listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
-            drawNode(
-                canvas, "n3", xs[3], ys[3], 0xFF7FE3C4.toInt(), p1,
-                if (climate == null) "未绑定" else if (offline) "不可用" else if (curPreset == p1) "已选" else "未选",
-                climate != null && !offline && curPreset == p1, R.drawable.ic_dry,
-                action = { if (climate != null && !offline) setPreset(p1) else if (climate == null) listener?.onOpenSettings() },
-                collect = collect, out = out
-            )
-        } else {
-            val modes = arrayOf(
-                "cool" to "制冷",
-                "heat" to "制热",
-                "dry" to "除湿",
-                "fan_only" to "送风"
-            )
-            val icons = intArrayOf(R.drawable.ic_ac, R.drawable.ic_heat, R.drawable.ic_dry, R.drawable.ic_fan)
-            val avail = climate?.attrList("hvac_modes")?.map { it.lowercase() }.orEmpty()
-            for (i in 0 until 4) {
-                val m = modes[i].first
-                val nm = modes[i].second
-                val supported = climate == null || avail.isEmpty() || avail.contains(m)
-                val active = climate != null && !offline && supported && mode == m
-                val status = when {
-                    climate == null -> "未绑定"
-                    offline -> "不可用"
-                    !supported -> "不支持"
-                    active -> "运行中"
-                    else -> "未运行"
+        // Use only advertised modes. The hub opens the full capabilities list.
+        val modes = climate?.attrList("hvac_modes").orEmpty().filter { it != "off" }.distinct()
+        val preferred = listOf("cool", "heat", "dry", "fan_only").filter { it in modes }
+        val choices = (preferred + (modes - preferred.toSet())).map { it to false } +
+            climate?.attrList("preset_modes").orEmpty().distinct().map { it to true }
+        if (item != null && !offline) {
+            for ((i, choice) in choices.take(4).withIndex()) {
+                val (value, preset) = choice
+                val active = if (preset) climate?.attrString("preset_mode") == value else mode == value
+                val icon = when (value) {
+                    "heat" -> R.drawable.ic_heat
+                    "dry" -> R.drawable.ic_dry
+                    "fan_only" -> R.drawable.ic_fan
+                    else -> if (preset) R.drawable.ic_sleep else R.drawable.ic_ac
                 }
-                drawNode(
-                    canvas, "n$i", xs[i], ys[i], if (supported) modeColor(m) else C.GRAY, nm, status, active, icons[i],
-                    action = {
-                        if (climate == null) listener?.onOpenSettings()
-                        else if (!offline && supported) setHvacMode(m)
-                    },
-                    collect = collect, out = out
-                )
+                drawNode(canvas, "n$i", xs[i], ys[i], if (preset) C.ACCENT else modeColor(value),
+                    if (preset) value else modeName(value), if (active) "已选" else if (preset) "预设" else "模式",
+                    active, icon, action = {
+                        if (preset) setPreset(value) else setHvacMode(value)
+                    }, collect = collect, out = out)
             }
         }
-
         val on = climate != null && !offline && mode != "off"
         drawPills(
             canvas,
@@ -1184,18 +1513,21 @@ class DialPagerView @JvmOverloads constructor(
     ) {
         val media = b.mediaPlayer?.let { states[it] }
         val playing = media?.state == "playing"
+        val ready = DeviceCatalog.available(media) && repo.connection.value.kind == ConnKind.CONNECTED
+        val enable = collect && (ready || b.mediaPlayer == null)
+        val inactive = if (b.mediaPlayer == null) "未绑定" else "不可用"
 
         drawHubBase(canvas)
         setText(dm(13.6f), C.TEXT2, 0.25f)
-        drawCentered(canvas, media?.friendlyName ?: "音箱", cx, cy - dm(66f), dm(250f))
+        drawCentered(canvas, b.mediaPlayer?.let { b.name(it, media) } ?: "音箱", cx, cy - dm(66f), dm(250f))
 
-        val song = media?.attrString("media_title")?.takeIf { it.isNotBlank() }
-            ?: (if (media == null) "未绑定" else "未在播放")
+        val song = media?.takeIf { DeviceCatalog.available(it) }?.attrString("media_title")?.takeIf { it.isNotBlank() }
+            ?: (if (b.mediaPlayer == null) "未绑定" else if (!ready) "设备离线" else "未在播放")
         setText(dm(34f), C.TEXT, 0.02f, 1)
         drawCentered(canvas, song, cx, cy - dm(18f), dm(250f))
 
-        val artist = media?.attrString("media_artist")?.takeIf { it.isNotBlank() }
-        val pos = media?.attrLong("media_position")
+        val artist = media?.takeIf { ready }?.attrString("media_artist")?.takeIf { it.isNotBlank() }
+        val pos = media?.takeIf { ready }?.attrLong("media_position")
         val dur = media?.attrLong("media_duration")
         val meta = listOfNotNull(
             artist,
@@ -1211,26 +1543,26 @@ class DialPagerView @JvmOverloads constructor(
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
 
         drawNode(
-            canvas, "n0", xs[0], ys[0], C.GREEN, "上一首", if (media == null) "未绑定" else "切歌", false, R.drawable.ic_prev,
+            canvas, "n0", xs[0], ys[0], C.GREEN, "上一首", if (ready) "切歌" else inactive, false, R.drawable.ic_prev,
             action = { if (media != null) repo.callService("media_player", "media_previous_track", media.entityId) else listener?.onOpenSettings() },
-            collect = collect, out = out
+            collect = enable, out = out
         )
         drawNode(
             canvas, "n1", xs[1], ys[1], C.GREEN, if (playing) "暂停" else "播放", mediaStatus(media), playing,
             if (playing) R.drawable.ic_pause else R.drawable.ic_play,
             action = { if (media != null) repo.callService("media_player", "media_play_pause", media.entityId) else listener?.onOpenSettings() },
-            collect = collect, out = out
+            collect = enable, out = out
         )
         val vol = media?.attrNumber("volume_level")?.let { (it * 100).roundToInt().coerceIn(0, 100) }
         drawNode(
-            canvas, "n2", xs[2], ys[2], C.GREEN, "音量", if (vol == null) "未绑定" else "$vol%", false, R.drawable.ic_vol,
-            action = { if (media != null) repo.callService("media_player", "volume_down", media.entityId) else listener?.onOpenSettings() },
-            collect = collect, out = out
+            canvas, "n2", xs[2], ys[2], C.GREEN, "音量", if (!ready) inactive else if (vol == null) "调节" else "$vol%", false, R.drawable.ic_vol,
+            action = { if (media != null) listener?.onDevices(media.entityId) else listener?.onOpenSettings() },
+            collect = enable, out = out
         )
         drawNode(
-            canvas, "n3", xs[3], ys[3], C.GREEN, "下一首", if (media == null) "未绑定" else "切歌", false, R.drawable.ic_next,
+            canvas, "n3", xs[3], ys[3], C.GREEN, "下一首", if (ready) "切歌" else inactive, false, R.drawable.ic_next,
             action = { if (media != null) repo.callService("media_player", "media_next_track", media.entityId) else listener?.onOpenSettings() },
-            collect = collect, out = out
+            collect = enable, out = out
         )
     }
 
@@ -1247,7 +1579,7 @@ class DialPagerView @JvmOverloads constructor(
         setText(dm(14f), C.TEXT2, 0.3f)
         drawCentered(canvas, "室内环境", cx, cy - dm(58f), dm(220f))
 
-        if (tempS == null) {
+        if (tempS == null || tempS.state.toDoubleOrNull()?.isFinite() != true) {
             setText(dm(50f), C.TEXT3, 0f, 3)
             drawCentered(canvas, "--", cx, cy + dm(8f), dm(250f))
         } else {
@@ -1282,7 +1614,7 @@ class DialPagerView @JvmOverloads constructor(
         }
         val hm = String.format(Locale.US, "%02d:%02d", updated.get(Calendar.HOUR_OF_DAY), updated.get(Calendar.MINUTE))
         setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
-        drawCentered(canvas, "$hm 更新 · 空气 $aq", cx, cy + dm(60f), dm(250f))
+        drawCentered(canvas, if (DeviceCatalog.available(tempS)) "$hm 接收 · 空气 $aq" else "温度暂无数据", cx, cy + dm(60f), dm(250f))
 
         val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
@@ -1309,6 +1641,7 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
+        if (page == CLOCK) return
         val conn = repo.connection.value
         val dotColor = when (conn.kind) {
             ConnKind.CONNECTED -> C.GREEN
@@ -1324,13 +1657,13 @@ class DialPagerView @JvmOverloads constructor(
             ConnKind.NOT_CONFIGURED -> "未配置"
         }
         val chipText = when (page) {
-            0 -> "${b.roomName.ifBlank { "客厅" }} · $connText"
+            0, 6 -> connText
             1 -> {
                 val on = lightsOf(b, states).filterNotNull().count { it.state == "on" }
-                "灯光 · $on/4 开"
+                if (conn.kind == ConnKind.CONNECTED) "灯光 · $on/${b.lights.filterNotNull().size} 开" else "灯光 · $connText"
             }
             2 -> {
-                val items = climateItems(b, states)
+                val items = climateItems(b)
                 val idx = climateIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                 val cur = items.getOrNull(idx)
                 val c = cur?.id?.let { states[it] }
@@ -1340,19 +1673,25 @@ class DialPagerView @JvmOverloads constructor(
                     cur == null -> "未绑定"
                     c == null || c.state == "unavailable" || c.state == "unknown" -> "离线"
                     c.state == "off" -> "已关"
-                    EntityBindings.isBlanket(c) -> "加热 ${targetTempText(c)}"
                     else -> "${modeName(c.state)} ${targetTempText(c)}"
                 }
                 "$label · $status"
             }
             3 -> "音箱 · ${mediaStatus(b.mediaPlayer?.let { states[it] })}"
-            else -> "环境 · 实时"
+            else -> "环境 · $connText"
         }
-        drawChip(canvas, dotColor, chipText, collect, out)
-        drawArrows(canvas, collect, out)
-        drawDots(canvas, collect, out)
+        val title = pages[pageIndex].title
+        drawChip(canvas, dotColor, if (title.isBlank() || page == 0 || page == 6) chipText else "$title · $connText", collect, out)
+        if (pageCount > 1) {
+            drawArrows(canvas, collect, out)
+            drawDots(canvas, collect, out)
+        }
         if (collect) {
-            out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
+            if (animator == null) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
+                if (page == 6) listener?.onDevices(pages[pageIndex].entity)
+                if (page == 0) listener?.onDevices()
+                if (page == 2) currentClimate()?.let { listener?.onDevices(it.first.id) } ?: listener?.onOpenSettings()
+                if (page == 3) listener?.onDevices(b.mediaPlayer)
                 if (page == 1) setLightsExpanded(!lightsExpanded)
             })
             if (page == 1 && lightsExpanded) {
@@ -1369,8 +1708,9 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        setText(dm(14.8f), 0xFFB9C6D4.toInt(), 0.06f)
-        val tw = textPaint.measureText(text)
+        setText(dm(15.5f), 0xFFB9C6D4.toInt(), 0.04f)
+        val title = TextUtils.ellipsize(text, textPaint, dm(319f), TextUtils.TruncateAt.END).toString()
+        val tw = textPaint.measureText(title)
         val dot = dm(8.4f)
         val gap = dm(8f)
         val padH = dm(16.8f)
@@ -1391,14 +1731,14 @@ class DialPagerView @JvmOverloads constructor(
         fill.color = dotColor
         canvas.drawCircle(rect.left + padH + dot / 2f, chipY, dot / 2f, fill)
 
-        setText(dm(14.8f), 0xFFB9C6D4.toInt(), 0.06f)
+        setText(dm(15.5f), 0xFFB9C6D4.toInt(), 0.04f)
         textPaint.textAlign = Paint.Align.LEFT
         val fm = textPaint.fontMetrics
-        canvas.drawText(text, rect.left + padH + dot + gap, chipY - (fm.ascent + fm.descent) / 2f, textPaint)
+        canvas.drawText(title, rect.left + padH + dot + gap, chipY - (fm.ascent + fm.descent) / 2f, textPaint)
         textPaint.textAlign = Paint.Align.CENTER
 
         if (collect) {
-            out.add(Hit("chip", rect.centerX(), chipY, totalW / 2f + dm(4f), h / 2f + dm(6f)) { listener?.onOpenSettings() })
+            out.add(Hit("chip", rect.centerX(), chipY, totalW / 2f + dm(8f), h / 2f + dm(14f)) { listener?.onOpenSettings() })
         }
     }
 
@@ -1434,25 +1774,30 @@ class DialPagerView @JvmOverloads constructor(
 
             if (collect) {
                 val key = if (i == 0) "prev" else "next"
-                out.add(Hit(key, ax, cy, dm(26f), dm(26f)) { setPage(page + if (i == 0) -1 else 1) })
+                out.add(Hit(key, ax, cy, dm(32f), dm(32f)) { setPage(pageIndex + if (i == 0) -1 else 1) })
             }
         }
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
         val y = cy + dm(334f)
-        val h = dm(7.2f)
-        val onW = dm(21.6f)
-        val gap = dm(8f)
-        val widths = FloatArray(PAGES) { i -> if (i == page) onW else h }
-        val total = widths.sum() + gap * (PAGES - 1)
+        val scale = min(1f, 280f / (pageCount * 15.2f + 14.4f))
+        val h = dm(7.2f) * scale
+        val onW = dm(21.6f) * scale
+        val gap = dm(8f) * scale
+        fun amount(i: Int): Float {
+            val distance = abs(i - offset) % pageCount
+            return (1f - min(distance, pageCount - distance)).coerceIn(0f, 1f)
+        }
+        val widths = FloatArray(pageCount) { i -> h + (onW - h) * amount(i) }
+        val total = widths.sum() + gap * (pageCount - 1)
         var x = cx - total / 2f
         fill.style = Paint.Style.FILL
-        for (i in 0 until PAGES) {
+        for (i in 0 until pageCount) {
             val w = widths[i]
             val rect = RectF(x, y - h / 2f, x + w, y + h / 2f)
             fill.shader = null
-            fill.color = if (i == page) C.ACCENT else 0x38FFFFFF
+            fill.color = argb(0.22f + 0.78f * amount(i), if (amount(i) > 0f) C.ACCENT else C.TEXT)
             canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
             if (collect) {
                 out.add(Hit("dot$i", rect.centerX(), y, w / 2f + dm(5f), dm(15f)) { setPage(i) })
@@ -1472,7 +1817,11 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun lightStatus(s: HassState): String =
-        if (s.state == "on") "开 · ${lightPct(s)}%" else "已关"
+        when {
+            repo.connection.value.kind != ConnKind.CONNECTED -> "未连接"
+            s.state == "on" && s.attrNumber("brightness") != null -> "已开 · ${lightPct(s)}%"
+            else -> DeviceCatalog.status(s)
+        }
 
     private fun modeName(m: String): String = when (m) {
         "cool" -> "制冷"
@@ -1537,7 +1886,7 @@ class DialPagerView @JvmOverloads constructor(
         "paused" -> "已暂停"
         "idle" -> "空闲"
         "off" -> "已关"
-        "unavailable" -> "不可用"
+        "unavailable", "unknown" -> "不可用"
         else -> m.state
     }
 
@@ -1552,36 +1901,20 @@ class DialPagerView @JvmOverloads constructor(
         repo.callService("light", if (s.state == "on") "turn_off" else "turn_on", s.entityId)
     }
 
-    private fun toggleCover(c: HassState, isOpen: Boolean) {
-        repo.callService("cover", if (isOpen) "close_cover" else "open_cover", c.entityId)
-    }
-
     private fun cycleBrightness(st: HassState) {
+        if (DeviceCatalog.actions(st).none { "brightness_pct" in it.data }) {
+            listener?.onToast("设备未提供调光能力")
+            return
+        }
         val cur = if (st.state == "on") lightPct(st) else 0
         val next = intArrayOf(25, 50, 75, 100).firstOrNull { it > cur } ?: 25
         repo.callService("light", "turn_on", st.entityId, mapOf("brightness_pct" to next))
     }
 
-    private data class ClimateItem(val id: String, val blanket: Boolean)
+    private data class ClimateItem(val id: String)
 
-    /** 温控设备顺序：空调组 → 水暖毯组 → 遗留单槽；按 HA 实体能力判定类型（没拿到状态时用分组兜底）。 */
-    private fun climateItems(
-        b: EntityBindings = repo.bindings.value,
-        states: Map<String, HassState> = repo.states.value
-    ): List<ClimateItem> {
-        val out = ArrayList<ClimateItem>()
-        val seen = HashSet<String>()
-        fun add(id: String?, fallbackBlanket: Boolean) {
-            val v = id?.trim().orEmpty()
-            if (v.isEmpty() || !seen.add(v)) return
-            val st = states[v]
-            out.add(ClimateItem(v, if (st != null) EntityBindings.isBlanket(st) else fallbackBlanket))
-        }
-        b.climates.forEach { add(it, false) }
-        b.blankets.forEach { add(it, true) }
-        add(b.climate, false)
-        return out
-    }
+    private fun climateItems(b: EntityBindings = repo.bindings.value): List<ClimateItem> =
+        b.climateIds().map { ClimateItem(it) }
 
     private fun currentClimate(): Pair<ClimateItem, HassState?>? {
         val items = climateItems()
@@ -1634,8 +1967,9 @@ class DialPagerView @JvmOverloads constructor(
         val st = pair.second ?: return
         if (st.state == "unavailable" || st.state == "unknown") return
         val cur = st.attrNumber("temperature") ?: return
-        val min = st.attrNumber("min_temp") ?: 16.0
-        val max = st.attrNumber("max_temp") ?: 32.0
+        val min = st.attrNumber("min_temp") ?: return
+        val max = st.attrNumber("max_temp") ?: return
+        if (max < min) return
         val step = climateStep(st)
         // 先夹到量程，再按 min 对齐步进（避免 0.1/0.5 档出现 26.300000000000004）
         val raw = (cur + delta).coerceIn(min, max)
@@ -1653,6 +1987,8 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     companion object {
-        const val PAGES = 5
+        private const val HOLD_MS = 480L
+        private const val CLOCK = 5
+
     }
 }
