@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -56,8 +58,10 @@ class HassRepository(context: Context) {
     @Volatile private var running = false
     @Volatile private var attempt = 0
     private var reconnectJob: Job? = null
+    private val tokenMutex = Mutex()
 
-    val isConfigured: Boolean get() = settings.baseUrl.isNotBlank() && settings.token.isNotBlank()
+    val isConfigured: Boolean get() =
+        settings.baseUrl.isNotBlank() && (settings.token.isNotBlank() || settings.refreshToken.isNotBlank())
 
     fun start() {
         running = true
@@ -85,7 +89,6 @@ class HassRepository(context: Context) {
             _connection.value = ConnState(ConnKind.NOT_CONFIGURED)
             return
         }
-        client = HassClient(settings.baseUrl, settings.token, settings.insecureTls)
         connectNow()
     }
 
@@ -96,6 +99,59 @@ class HassRepository(context: Context) {
         restart()
     }
 
+    /** 账号密码登录保存：access_token 短期有效，refreshToken 用于自动续期。 */
+    fun saveLogin(
+        baseUrl: String,
+        accessToken: String,
+        refreshToken: String,
+        expiresAt: Long,
+        username: String,
+        bindings: EntityBindings,
+        insecureTls: Boolean = false
+    ) {
+        settings = AppSettings(
+            baseUrl = HassClient.normalizeBase(baseUrl),
+            token = accessToken.trim(),
+            bindings = bindings,
+            insecureTls = insecureTls,
+            refreshToken = refreshToken.trim(),
+            tokenExpiresAt = expiresAt,
+            authUser = username.trim()
+        )
+        store.save(settings)
+        _bindings.value = bindings
+        restart()
+    }
+
+    /** 账号密码登录的 access_token 快过期时先刷新；长期令牌模式直接返回。 */
+    private suspend fun freshToken(): String = tokenMutex.withLock {
+        val s = settings
+        val now = System.currentTimeMillis() / 1000
+        val expiring = s.tokenExpiresAt > 0 && s.tokenExpiresAt <= now + 60
+        if (s.refreshToken.isBlank() || (s.token.isNotBlank() && !expiring)) return s.token
+        val r = HassClient.refreshToken(s.baseUrl, s.refreshToken, s.insecureTls)
+        if (r.ok) {
+            val next = s.copy(
+                token = r.accessToken,
+                refreshToken = r.refreshToken.ifBlank { s.refreshToken },
+                tokenExpiresAt = r.expiresAt
+            )
+            settings = next
+            store.save(next)
+            next.token
+        } else {
+            // 刷新失败：保留旧令牌，后续 REST 401 会切到「令牌无效」，提示用户重新登录
+            s.token
+        }
+    }
+
+    private suspend fun buildClient(): HassClient? {
+        val token = freshToken()
+        val s = settings
+        if (s.baseUrl.isBlank() || token.isBlank()) return null
+        return HassClient(s.baseUrl, token, s.insecureTls)
+    }
+
     fun updateBindings(b: EntityBindings) {
         _bindings.value = b
         settings = settings.copy(bindings = b)
@@ -103,11 +159,12 @@ class HassRepository(context: Context) {
     }
 
     private fun connectNow() {
-        var c = client ?: return
         if (!running) return
         reconnectJob?.cancel()
         _connection.value = ConnState(ConnKind.CONNECTING)
         reconnectJob = scope.launch {
+            var c = buildClient() ?: return@launch
+            client = c
             var res = c.getStates()
             if (res.code == 401) {
                 _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
@@ -234,8 +291,9 @@ class HassRepository(context: Context) {
     }
 
     fun refreshStates() {
-        val c = client ?: return
         scope.launch {
+            val c = buildClient() ?: return@launch
+            client = c
             val res = c.getStates()
             if (res.code == 401) {
                 _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
@@ -262,12 +320,13 @@ class HassRepository(context: Context) {
      * Fire a service call. Errors surface as toast events; a 401 flips the connection state.
      */
     fun callService(domain: String, service: String, entityId: String? = null, extra: Map<String, Any?> = emptyMap()) {
-        val c = client
-        if (c == null) {
-            _events.tryEmit("未配置 Home Assistant 连接")
-            return
-        }
         scope.launch {
+            val c = buildClient()
+            if (c == null) {
+                _events.tryEmit("未配置 Home Assistant 连接")
+                return@launch
+            }
+            client = c
             val data = LinkedHashMap<String, Any?>()
             if (entityId != null) data["entity_id"] = entityId
             data.putAll(extra)

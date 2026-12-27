@@ -124,6 +124,9 @@
   .step { font-size: 12px; color: var(--muted); border: 1px solid var(--line-soft); border-radius: 999px; padding: 4px 10px; background: #0b121b; }
   .step b { color: var(--accent-2); font-weight: 600; margin-right: 4px; }
   .divider { height: 1px; background: var(--line-soft); margin: 18px 0 4px; }
+  .seg { display: inline-flex; gap: 4px; padding: 4px; margin-top: 16px; border-radius: 12px; background: #0b121b; border: 1px solid var(--line); }
+  .seg-btn { border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; padding: 8px 16px; border-radius: 9px; cursor: pointer; }
+  .seg-btn.active { background: #1b2c42; color: var(--text); }
 </style>
 </head>
 <body>
@@ -151,10 +154,27 @@
         </div>
       </div>
 
-      <label for="token">长期访问令牌</label>
-      <div class="token-wrap">
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="长期访问令牌">
-        <button type="button" id="toggleToken">显示</button>
+      <div class="seg" id="modeSeg">
+        <button type="button" class="seg-btn active" data-mode="password">账号密码</button>
+        <button type="button" class="seg-btn" data-mode="token">长期令牌</button>
+      </div>
+
+      <div id="pwBlock">
+        <label for="username">账号</label>
+        <input id="username" autocomplete="username" spellcheck="false" placeholder="Home Assistant 登录账号">
+        <label for="password">密码</label>
+        <div class="token-wrap">
+          <input id="password" type="password" autocomplete="current-password" placeholder="Home Assistant 登录密码">
+          <button type="button" id="togglePassword">显示</button>
+        </div>
+      </div>
+
+      <div id="tokenBlock" style="display:none">
+        <label for="token">长期访问令牌</label>
+        <div class="token-wrap">
+          <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="长期访问令牌">
+          <button type="button" id="toggleToken">显示</button>
+        </div>
       </div>
 
       <label for="room">房间名称</label>
@@ -195,7 +215,7 @@
 
 <script>
 (function () {
-  var state = { info: null, probe: null, saved: null };
+  var state = { info: null, probe: null, saved: null, mode: 'password' };
 
   function el(id) { return document.getElementById(id); }
 
@@ -280,15 +300,31 @@
     }).then(function (r) { return r.json(); });
   }
 
+  function setMode(mode) {
+    state.mode = mode;
+    Array.prototype.forEach.call(document.querySelectorAll('.seg-btn'), function (b) {
+      b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+    });
+    el('pwBlock').style.display = mode === 'password' ? '' : 'none';
+    el('tokenBlock').style.display = mode === 'token' ? '' : 'none';
+  }
+
   function runProbe() {
     var url = el('url').value.trim();
-    var token = el('token').value.trim();
     var code = el('code').value.trim();
     if (!url) { setStatus('请填写地址', 'err'); return; }
-    if (!token && !code) { setStatus('请填写令牌', 'err'); return; }
+    var payload = { url: url, code: code };
+    if (state.mode === 'password') {
+      payload.username = el('username').value.trim();
+      payload.password = el('password').value;
+      if (!payload.username || !payload.password) { setStatus('请填写账号和密码', 'err'); return; }
+    } else {
+      payload.token = el('token').value.trim();
+      if (!payload.token && !code) { setStatus('请填写令牌', 'err'); return; }
+    }
     el('btnProbe').disabled = true;
     setStatus('连接中…', 'info');
-    post('/api/probe', { url: url, token: token, code: code }).then(function (d) {
+    post('/api/probe', payload).then(function (d) {
       if (!d.ok) {
         state.probe = null;
         setProbeUi(false);
@@ -299,8 +335,8 @@
       el('url').value = d.resolvedUrl;
       setProbeUi(true);
       applyBindings(state.saved || {});
-      var extra = d.insecureTls ? '' : '';
-      setStatus('已连接 · ' + d.version + ' · ' + d.states.length + ' 个实体', 'ok');
+      var who = d.authMode === 'password' && d.username ? ' · 账号 ' + d.username : '';
+      setStatus('已连接 · ' + d.version + who + ' · ' + d.states.length + ' 个实体', 'ok');
     }).catch(function (e) {
       setStatus('失败：' + e.message, 'err');
     }).then(function () {
@@ -315,13 +351,21 @@
     var bindings = collectBindings();
     el('btnSave').disabled = true;
     setStatus('保存中…', 'info');
-    post('/api/config', {
+    var payload = {
       code: code,
       url: state.probe.resolvedUrl,
-      token: el('token').value.trim(),
       insecureTls: state.probe.insecureTls,
       bindings: bindings
-    }).then(function (d) {
+    };
+    if (state.probe.authMode === 'password') {
+      payload.username = state.probe.username || el('username').value.trim();
+      payload.accessToken = state.probe.accessToken || '';
+      payload.refreshToken = state.probe.refreshToken || '';
+      payload.tokenExpiresAt = state.probe.tokenExpiresAt || 0;
+    } else {
+      payload.token = el('token').value.trim();
+    }
+    post('/api/config', payload).then(function (d) {
       if (!d.ok) {
         el('btnSave').disabled = false;
         setStatus('保存失败：' + (d.error || '未知错误'), 'err');
@@ -342,6 +386,15 @@
     } catch (e) {}
     el('btnProbe').addEventListener('click', runProbe);
     el('btnSave').addEventListener('click', save);
+    Array.prototype.forEach.call(document.querySelectorAll('.seg-btn'), function (b) {
+      b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
+    });
+    el('togglePassword').addEventListener('click', function () {
+      var t = el('password');
+      var show = t.type === 'password';
+      t.type = show ? 'text' : 'password';
+      this.textContent = show ? '隐藏' : '显示';
+    });
     el('toggleToken').addEventListener('click', function () {
       var t = el('token');
       var show = t.type === 'password';
@@ -351,16 +404,20 @@
     el('token').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') runProbe();
     });
+    el('password').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') runProbe();
+    });
     fetch('/api/info').then(function (r) { return r.json(); }).then(function (d) {
       state.info = d;
       state.saved = d.savedBindings || {};
       if (d.savedUrl) el('url').value = d.savedUrl;
       if (d.savedRoom) el('room').value = d.savedRoom;
+      if (d.authUser) el('username').value = d.authUser;
       if (d.hasToken) el('token').placeholder = '已保存令牌（留空则沿用）';
       if (d.savedUrl) {
         setStatus('已读取配置', 'info');
       } else {
-        setStatus('填写配对码、地址和令牌后点连接', 'info');
+        setStatus('填写配对码、地址与账号密码后点连接', 'info');
       }
     }).catch(function (e) {
       setStatus('读取失败：' + e.message, 'err');

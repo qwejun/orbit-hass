@@ -10,6 +10,7 @@ import com.google.gson.JsonParser
 import com.orbit.hass.data.EntityBindings
 import com.orbit.hass.data.HassClient
 import com.orbit.hass.data.HassRepository
+import com.orbit.hass.data.ProbeState
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -147,6 +148,8 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         o.addProperty("savedUrl", s.baseUrl)
         o.addProperty("savedRoom", s.bindings.roomName)
         o.addProperty("hasToken", s.token.isNotBlank())
+        o.addProperty("hasRefreshToken", s.refreshToken.isNotBlank())
+        o.addProperty("authUser", s.authUser)
         o.addProperty("insecureTls", s.insecureTls)
         o.add("savedBindings", bindingsToJson(s.bindings))
         return o
@@ -157,35 +160,81 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             val req = JsonParser.parseString(body).asJsonObject
             val url = req.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val token = req.get("token")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val username = req.get("username")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val password = req.get("password")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val code = req.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (url.isEmpty()) return error("请填写地址")
+
+            if (username.isNotEmpty() || password.isNotEmpty()) {
+                // 账号密码模式：走 HA login_flow 换 access/refresh token
+                if (username.isEmpty() || password.isEmpty()) return error("请填写账号和密码")
+                val lg = HassClient.login(url, username, password)
+                if (!lg.ok) {
+                    val e = error(lg.error ?: "登录失败")
+                    e.addProperty("code", lg.code)
+                    return e
+                }
+                val c = HassClient(lg.baseUrl, lg.accessToken, lg.insecureTls)
+                val cfg = c.getConfig()
+                val states = c.getStates()
+                val o = toProbeJson(
+                    ok = cfg.ok,
+                    resolvedUrl = lg.baseUrl,
+                    insecureTls = lg.insecureTls,
+                    version = cfg.value ?: "",
+                    code = cfg.code,
+                    err = cfg.error,
+                    states = (states.value ?: emptyList()).map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state) }
+                )
+                o.addProperty("authMode", "password")
+                o.addProperty("username", username)
+                o.addProperty("accessToken", lg.accessToken)
+                o.addProperty("refreshToken", lg.refreshToken)
+                o.addProperty("tokenExpiresAt", lg.expiresAt)
+                return o
+            }
+
             val effectiveToken = if (token.isNotEmpty()) token else {
                 // Allow reusing the token already stored on the device when probing from the web page.
-                val code = req.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
                 if (pin.isNotEmpty() && code == pin) repo.settings.token else ""
             }
-            if (url.isEmpty()) return error("请填写地址")
             if (effectiveToken.isEmpty()) return error("请填写令牌")
             val res = HassClient.probe(url, effectiveToken)
-            val o = JsonObject()
-            o.addProperty("ok", res.ok)
-            o.addProperty("resolvedUrl", res.resolvedUrl)
-            o.addProperty("insecureTls", res.insecureTls)
-            o.addProperty("version", res.version)
-            o.addProperty("code", res.code)
-            if (res.error != null) o.addProperty("error", res.error)
-            val arr = JsonArray()
-            res.states.forEach { s ->
-                arr.add(JsonObject().apply {
-                    addProperty("entityId", s.entityId)
-                    addProperty("name", s.name)
-                    addProperty("domain", s.domain)
-                    addProperty("state", s.state)
-                })
-            }
-            o.add("states", arr)
+            val o = toProbeJson(res.ok, res.resolvedUrl, res.insecureTls, res.version, res.code, res.error, res.states)
+            o.addProperty("authMode", "token")
             o
         } catch (e: Exception) {
             error("请求格式错误")
         }
+    }
+
+    private fun toProbeJson(
+        ok: Boolean,
+        resolvedUrl: String,
+        insecureTls: Boolean,
+        version: String,
+        code: Int,
+        err: String?,
+        states: List<ProbeState>
+    ): JsonObject {
+        val o = JsonObject()
+        o.addProperty("ok", ok)
+        o.addProperty("resolvedUrl", resolvedUrl)
+        o.addProperty("insecureTls", insecureTls)
+        o.addProperty("version", version)
+        o.addProperty("code", code)
+        if (err != null) o.addProperty("error", err)
+        val arr = JsonArray()
+        states.forEach { s ->
+            arr.add(JsonObject().apply {
+                addProperty("entityId", s.entityId)
+                addProperty("name", s.name)
+                addProperty("domain", s.domain)
+                addProperty("state", s.state)
+            })
+        }
+        o.add("states", arr)
+        return o
     }
 
     private fun handleConfig(body: String): JsonObject {
@@ -195,9 +244,15 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             if (pin.isEmpty() || code != pin) return error("配对码错误")
             val url = req.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             var token = req.get("token")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-            if (token.isEmpty()) token = repo.settings.token
+            val accessToken = req.get("accessToken")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val refreshToken = req.get("refreshToken")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val tokenExpiresAt = req.get("tokenExpiresAt")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+            val username = req.get("username")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val loginMode = username.isNotEmpty() && accessToken.isNotEmpty()
+            if (!loginMode && token.isEmpty()) token = repo.settings.token
             if (url.isEmpty()) return error("请填写地址")
-            if (token.isEmpty()) return error("请填写令牌")
+            if (!loginMode && token.isEmpty()) return error("请填写令牌")
+            if (loginMode && refreshToken.isEmpty()) return error("登录信息不完整，请重新连接")
             val insecure = req.get("insecureTls")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
             val bindings = parseBindings(req.get("bindings")?.takeIf { it.isJsonObject }?.asJsonObject)
             val normalized = HassClient.normalizeBase(url)
@@ -207,7 +262,11 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             var err: String? = null
             main.post {
                 try {
-                    repo.saveSettings(normalized, token, bindings, insecure)
+                    if (loginMode) {
+                        repo.saveLogin(normalized, accessToken, refreshToken, tokenExpiresAt, username, bindings, insecure)
+                    } else {
+                        repo.saveSettings(normalized, token, bindings, insecure)
+                    }
                     saved = true
                 } catch (e: Exception) {
                     err = e.message ?: "保存失败"

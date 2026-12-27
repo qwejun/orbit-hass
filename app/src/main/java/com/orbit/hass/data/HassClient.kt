@@ -3,6 +3,7 @@ package com.orbit.hass.data
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,6 +33,17 @@ data class ProbeState(
     val name: String,
     val domain: String,
     val state: String
+)
+
+data class LoginResult(
+    val ok: Boolean,
+    val baseUrl: String = "",
+    val insecureTls: Boolean = false,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAt: Long = 0L,
+    val error: String? = null,
+    val code: Int = 0
 )
 
 data class ProbeResult(
@@ -251,6 +263,168 @@ class HassClient(rawBaseUrl: String, val token: String, val insecureTls: Boolean
                 }
             }
             return last ?: ProbeResult(false, error = "连接失败")
+        }
+
+        private val CLIENT_ID = "http://orbit.local/"
+
+        /** HA 账号密码登录：login_flow 两步 + authorization_code 换 access/refresh token。 */
+        fun login(rawUrl: String, username: String, password: String): LoginResult {
+            val input = rawUrl.trim()
+            if (input.isBlank()) return LoginResult(false, error = "请填写地址")
+            if (username.isBlank() || password.isBlank()) return LoginResult(false, error = "请填写账号和密码")
+            val hasScheme = input.startsWith("http://", ignoreCase = true) || input.startsWith("https://", ignoreCase = true)
+            val schemes: List<String> = when {
+                hasScheme -> listOf("")
+                looksLikeHttps(input) -> listOf("https://", "http://")
+                else -> listOf("http://", "https://")
+            }
+            var last = LoginResult(false, error = "连接失败")
+            for (scheme in schemes) {
+                val base = normalizeBase(if (hasScheme) input else scheme + input)
+                var insecure = false
+                while (true) {
+                    val r = loginAt(base, insecure, username.trim(), password)
+                    if (r.ok) return r
+                    last = r
+                    // 账号/密码/两步验证这类业务错误不再换协议重试
+                    if (r.code == 400 || r.code == 401) return r
+                    if (!insecure && base.startsWith("https://", ignoreCase = true) && isCertError(r.error)) {
+                        insecure = true
+                        continue
+                    }
+                    break
+                }
+            }
+            return last
+        }
+
+        private fun loginAt(base: String, insecure: Boolean, username: String, password: String): LoginResult {
+            val hc = if (insecure) insecureHttp else strictHttp
+            try {
+                val initBody = JsonObject().apply {
+                    addProperty("client_id", CLIENT_ID)
+                    add("handler", com.google.gson.JsonArray().apply {
+                        add("homeassistant")
+                        add(com.google.gson.JsonNull.INSTANCE)
+                    })
+                    addProperty("redirect_uri", CLIENT_ID)
+                }.toString().toRequestBody(JSON)
+                val initReq = Request.Builder().url("$base/auth/login_flow").post(initBody).build()
+                val flowId = hc.newCall(initReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) return LoginResult(false, base, insecure, error = "HTTP ${resp.code}", code = resp.code)
+                    try {
+                        JsonParser.parseString(body).asJsonObject.get("flow_id")?.takeIf { it.isJsonPrimitive }?.asString
+                    } catch (e: Exception) {
+                        null
+                    } ?: return LoginResult(false, base, insecure, error = "登录接口异常")
+                }
+
+                val stepBody = JsonObject().apply {
+                    addProperty("client_id", CLIENT_ID)
+                    addProperty("username", username)
+                    addProperty("password", password)
+                }.toString().toRequestBody(JSON)
+                val stepReq = Request.Builder().url("$base/auth/login_flow/$flowId").post(stepBody).build()
+                val code = hc.newCall(stepReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val obj = try {
+                        JsonParser.parseString(body).asJsonObject
+                    } catch (e: Exception) {
+                        null
+                    } ?: return LoginResult(false, base, insecure, error = "HTTP ${resp.code}", code = resp.code)
+                    val type = obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                    if (type != "create_entry") {
+                        val step = obj.get("step_id")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                        var err = ""
+                        try {
+                            val eo = obj.get("errors")?.takeIf { it.isJsonObject }?.asJsonObject
+                            err = eo?.entrySet()?.firstOrNull()?.value?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                        } catch (_: Exception) {
+                        }
+                        val msg = when {
+                            step == "mfa" || err.contains("mfa") -> "该账号开启了两步验证，请改用长期访问令牌"
+                            err.startsWith("invalid_auth") || err == "invalid_auth" -> "账号或密码错误"
+                            else -> "登录失败（${err.ifBlank { step.ifBlank { type.ifBlank { "未知错误" } } }}）"
+                        }
+                        return LoginResult(false, base, insecure, error = msg, code = 401)
+                    }
+                    obj.get("result")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?: return LoginResult(false, base, insecure, error = "登录未返回授权码")
+                }
+
+                val tokenReq = Request.Builder()
+                    .url("$base/auth/token")
+                    .post(
+                        FormBody.Builder()
+                            .add("grant_type", "authorization_code")
+                            .add("code", code)
+                            .add("client_id", CLIENT_ID)
+                            .build()
+                    )
+                    .build()
+                return hc.newCall(tokenReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return LoginResult(false, base, insecure, error = "换取令牌失败（HTTP ${resp.code}）", code = if (resp.code == 400) 400 else 0)
+                    }
+                    parseTokenResponse(body, base, insecure)
+                }
+            } catch (e: Exception) {
+                return LoginResult(false, base, insecure, error = friendlyIo(e))
+            }
+        }
+
+        /** 用 refresh_token 换新的 access_token（HA 默认 access_token 30 分钟过期）。 */
+        fun refreshToken(rawBase: String, refreshToken: String, insecure: Boolean): LoginResult {
+            val base = normalizeBase(rawBase)
+            if (base.isBlank() || refreshToken.isBlank()) return LoginResult(false, base, insecure, error = "缺少刷新令牌")
+            val hc = if (insecure) insecureHttp else strictHttp
+            try {
+                val req = Request.Builder()
+                    .url("$base/auth/token")
+                    .post(
+                        FormBody.Builder()
+                            .add("grant_type", "refresh_token")
+                            .add("refresh_token", refreshToken)
+                            .add("client_id", CLIENT_ID)
+                            .build()
+                    )
+                    .build()
+                return hc.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return LoginResult(
+                            false, base, insecure,
+                            error = if (resp.code == 400) "登录已失效，请重新登录" else "刷新令牌失败（HTTP ${resp.code}）",
+                            code = if (resp.code == 400) 401 else resp.code
+                        )
+                    }
+                    parseTokenResponse(body, base, insecure)
+                }
+            } catch (e: Exception) {
+                return LoginResult(false, base, insecure, error = friendlyIo(e))
+            }
+        }
+
+        private fun parseTokenResponse(body: String, base: String, insecure: Boolean): LoginResult {
+            return try {
+                val o = JsonParser.parseString(body).asJsonObject
+                val at = o.get("access_token")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (at.isBlank()) return LoginResult(false, base, insecure, error = "令牌响应缺 access_token")
+                val rt = o.get("refresh_token")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val expIn = o.get("expires_in")?.takeIf { it.isJsonPrimitive }?.asLong ?: 1800L
+                LoginResult(
+                    ok = true,
+                    baseUrl = base,
+                    insecureTls = insecure,
+                    accessToken = at,
+                    refreshToken = rt,
+                    expiresAt = System.currentTimeMillis() / 1000 + expIn
+                )
+            } catch (e: Exception) {
+                LoginResult(false, base, insecure, error = "令牌响应解析失败")
+            }
         }
 
         public fun friendlyIo(e: Exception): String = when (e) {

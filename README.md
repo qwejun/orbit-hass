@@ -170,3 +170,10 @@ adb shell screencap -p /sdcard/orbit.png && adb pull /sdcard/orbit.png
 
 - 扫码页顶部留白 4.8%、底部 15.7%，内容在圆屏内垂直居中；配置页仍保留 12% 顶部留白给右上角关闭按钮避边。
 - 「跳过」改为居中小按钮（自适应宽度、13.5sp、内边距 30/10dp），与整宽主按钮区分层级。
+
+## 1.3.0 网页配置支持账号密码登录
+
+- 网页配置新增「账号密码 / 长期令牌」切换，默认账号密码：填 HA 地址（可带结尾 `/`）、账号、密码 → 连接。
+- 服务端 `/api/probe` 走 HA `/auth/login_flow` 两步 + `/auth/token` 换 access_token/refresh_token；返回实体列表与登录凭证，`/api/config` 保存后 `HassRepository.saveLogin()` 落盘（refresh_token 同样走 AndroidKeyStore 加密）。
+- App 端 `HassRepository.freshToken()` 在 access_token 过期前 60 秒用 refresh_token 自动续期并保存；长期令牌模式不受影响。
+- 两步验证（MFA）账号会提示改用长期访问令牌。

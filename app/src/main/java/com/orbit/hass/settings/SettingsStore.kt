@@ -19,7 +19,11 @@ data class AppSettings(
     val baseUrl: String = "",
     val token: String = "",
     val bindings: EntityBindings = EntityBindings(),
-    val insecureTls: Boolean = false
+    val insecureTls: Boolean = false,
+    // 账号密码登录时：token 是短期 access_token，用 refreshToken 自动续期；长期令牌登录时这两项为空
+    val refreshToken: String = "",
+    val tokenExpiresAt: Long = 0L,
+    val authUser: String = ""
 )
 
 class SettingsStore(context: Context) {
@@ -30,7 +34,10 @@ class SettingsStore(context: Context) {
         baseUrl = prefs.getString(KEY_BASE_URL, "") ?: "",
         token = decrypt(prefs.getString(KEY_TOKEN, "") ?: ""),
         bindings = parseBindings(prefs.getString(KEY_BINDINGS, null)),
-        insecureTls = prefs.getBoolean(KEY_INSECURE_TLS, false)
+        insecureTls = prefs.getBoolean(KEY_INSECURE_TLS, false),
+        refreshToken = decrypt(prefs.getString(KEY_REFRESH_TOKEN, "") ?: ""),
+        tokenExpiresAt = prefs.getLong(KEY_TOKEN_EXPIRES, 0L),
+        authUser = prefs.getString(KEY_AUTH_USER, "") ?: ""
     )
 
     fun save(settings: AppSettings) {
@@ -39,6 +46,9 @@ class SettingsStore(context: Context) {
             .putString(KEY_TOKEN, encrypt(settings.token))
             .putString(KEY_BINDINGS, gson.toJson(settings.bindings))
             .putBoolean(KEY_INSECURE_TLS, settings.insecureTls)
+            .putString(KEY_REFRESH_TOKEN, encrypt(settings.refreshToken))
+            .putLong(KEY_TOKEN_EXPIRES, settings.tokenExpiresAt)
+            .putString(KEY_AUTH_USER, settings.authUser)
             .apply()
     }
 
@@ -139,6 +149,9 @@ class SettingsStore(context: Context) {
         private const val KEY_TOKEN = "token_enc"
         private const val KEY_BINDINGS = "bindings"
         private const val KEY_INSECURE_TLS = "insecure_tls"
+        private const val KEY_REFRESH_TOKEN = "refresh_token_enc"
+        private const val KEY_TOKEN_EXPIRES = "token_expires_at"
+        private const val KEY_AUTH_USER = "auth_user"
         private const val KEY_ALIAS = "orbit_token_key"
     }
 }
