@@ -1,7 +1,15 @@
 package com.orbit.hass
 
+import android.Manifest
+import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
+import com.orbit.hass.ui.VoiceView
+import com.orbit.hass.voice.VoiceController
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
+import android.view.MotionEvent
+import com.orbit.hass.data.StandbyTimer
 import android.os.Looper
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -15,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.orbit.hass.data.HassRepository
+import com.orbit.hass.ui.DeviceLibrary
 import com.orbit.hass.ui.DialPagerView
 import com.orbit.hass.ui.SettingsOverlay
 import kotlinx.coroutines.launch
@@ -22,14 +31,57 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
     private lateinit var repo: HassRepository
+    private lateinit var library: DeviceLibrary
     private lateinit var dial: DialPagerView
     private lateinit var overlay: SettingsOverlay
+    private lateinit var voice: VoiceController
+    private var resumed = false
+    private var pendingMicAccount: String? = null
+    private val requestMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val account = pendingMicAccount
+        pendingMicAccount = null
+        if (account != null && account == voice.account() && overlay.isShowing) {
+            voice.setEnabled(granted)
+            if (!granted) onToast("未授权麦克风，免触唤醒已关闭")
+            overlay.refreshQuick()
+        }
+    }
+
+    private fun syncVoice() {
+        if (!::voice.isInitialized) return
+        voice.sync(resumed && hasWindowFocus() && !overlay.isShowing &&
+            library.visibility != View.VISIBLE && !dial.choosingFunction, dial.inStandby)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        syncVoice()
+    }
+
     private val handler = Handler(Looper.getMainLooper())
+    private val idle = StandbyTimer()
     private val ticker = object : Runnable {
         override fun run() {
-            if (::dial.isInitialized) dial.invalidate()
-            handler.postDelayed(this, 1000)
+            val now = SystemClock.uptimeMillis()
+            val blocked = voice.busy || overlay.isShowing || !hasWindowFocus() || !repo.isConfigured || dial.inStandby
+            if (idle.due(now, repo.bindings.value.standbySeconds, blocked)) {
+                library.dismissForStandby()
+                dial.enterStandby()
+            }
+            syncVoice()
+            dial.invalidate()
+            handler.postDelayed(this, 1000L - System.currentTimeMillis() % 1000L)
         }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> idle.activity(SystemClock.uptimeMillis(), true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> idle.activity(SystemClock.uptimeMillis())
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) syncVoice()
+        return handled
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,8 +96,29 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
             setBackgroundColor(0xFF070A0E.toInt())
         }
         root.addView(dial, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val voiceView = VoiceView(this)
+        root.addView(voiceView, FrameLayout.LayoutParams(-1, -1))
+        library = DeviceLibrary(this, repo)
+        library.onTyping = { idle.activity(SystemClock.uptimeMillis()) }
+        root.addView(library, FrameLayout.LayoutParams(-1, -1))
         overlay = SettingsOverlay(this, repo)
         root.addView(overlay.root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        voice = VoiceController(this, repo, lifecycleScope, voiceView) { dial.cancelForVoice() }
+        dial.onPickerChanged = ::syncVoice
+        library.onVisibilityChanged = ::syncVoice
+        overlay.onVisibilityChanged = { syncVoice() }
+        overlay.voiceEnabled = { voice.enabled }
+        overlay.speechEnabled = { voice.speech }
+        overlay.setSpeech = { voice.speech = it }
+        overlay.setVoice = { enable ->
+            if (enable && !voice.permitted()) {
+                pendingMicAccount = voice.account()
+                requestMic.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                pendingMicAccount = null
+                voice.setEnabled(enable)
+            }
+        }
         setContentView(root)
 
         setupFullScreen()
@@ -53,9 +126,10 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { repo.states.collect { dial.invalidate() } }
-                launch { repo.connection.collect { dial.invalidate() } }
-                launch { repo.bindings.collect { dial.invalidate() } }
+                launch { repo.rooms.collect { if (!dial.inStandby) dial.invalidate(); library.refresh() } }
+                launch { repo.states.collect { if (!dial.inStandby) dial.invalidate(); library.refresh() } }
+                launch { repo.connection.collect { syncVoice(); if (!dial.inStandby) dial.invalidate(); library.refresh() } }
+                launch { repo.bindings.collect { overlay.refreshQuick(); dial.invalidate(); library.refresh() } }
                 launch {
                     repo.events.collect {
                         Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show()
@@ -79,20 +153,30 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        syncVoice()
+        idle.activity(SystemClock.uptimeMillis())
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         if (::overlay.isInitialized) overlay.onHostResume()
     }
 
     override fun onPause() {
+        resumed = false
+        syncVoice()
         super.onPause()
         handler.removeCallbacks(ticker)
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (::voice.isInitialized) voice.stop()
         if (::overlay.isInitialized) overlay.release()
         super.onDestroy()
+    }
+
+    override fun onDevices(id: String?) {
+        if (repo.isConfigured) library.open(id) else overlay.show()
     }
 
     override fun onOpenSettings() {
@@ -105,8 +189,13 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        idle.activity(SystemClock.uptimeMillis())
         if (::overlay.isInitialized && overlay.isShowing) {
-            overlay.hide()
+            overlay.handleBack()
+        } else if (::voice.isInitialized && voice.dismiss()) {
+            return
+        } else if (library.back()) {
+            return
         } else if (::dial.isInitialized && dial.handleBack()) {
             // handled by dial
         } else {
