@@ -225,7 +225,7 @@ class DialPagerView @JvmOverloads constructor(
     private var longPressAction: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
-    // 打印机/扫地机页动效约 30fps 刷新（刻度流光、进度流光、指针呼吸）
+    // 打印机/扫地机页动效约 30fps 刷新（刻度流光、进度流光）
     private val printerTick = Runnable { invalidate() }
     private val longPressRunnable = Runnable {
         val a = longPressAction?.takeIf { sameTarget() && hits.any { it.key == pressedKey } }
@@ -1977,7 +1977,7 @@ class DialPagerView @JvmOverloads constructor(
             })
         }
 
-        // 进度环（HUD 风格）：柔光底 → 外围细环与刻度针 → 60 段弧形栅格 → 端点激光指针
+        // 进度环（HUD 风格）：柔光底 → 外围细环与刻度针 → 60 段弧形栅格（不画端点指针）
         val rcY = cy - dm(18f)
         val R = dm(148f)
         val segRect = RectF(cx - R, rcY - R, cx + R, rcY + R)
@@ -2057,42 +2057,6 @@ class DialPagerView @JvmOverloads constructor(
                 stroke.color = argb(a, mixColor(accent, 0xFFFFFFFF.toInt(), wm))
                 canvas.drawArc(segRect, start, segSweep * f, false, stroke)
             }
-        }
-        // 4) 端点激光指针：径向细线穿过环带 + 发光核点（打印中呼吸脉动，其余常亮）
-        // 100% 时圆已闭合，端点指针会落在 12 点方位变成一根多余的竖线，不画
-        if (p.progress > 0 && p.progress < 100 && !p.offline) {
-            val angDeg = -90f + 360f * p.progress / 100f
-            val a = Math.toRadians(angDeg.toDouble())
-            val ux = cos(a).toFloat()
-            val uy = sin(a).toFloat()
-            val pulse = if (p.running) {
-                val phase = (t % 1.4f) / 1.4f
-                0.5f - 0.5f * cos(phase * 2f * Math.PI.toFloat())
-            } else 0f
-            stroke.shader = null
-            stroke.style = Paint.Style.STROKE
-            stroke.strokeCap = Paint.Cap.ROUND
-            stroke.strokeWidth = dm(2.4f)
-            stroke.color = argb(0.9f, accent)
-            canvas.drawLine(
-                cx + (R - dm(24f)) * ux, rcY + (R - dm(24f)) * uy,
-                cx + (R + dm(8f)) * ux, rcY + (R + dm(8f)) * uy, stroke
-            )
-            val hx = cx + R * ux
-            val hy = rcY + R * uy
-            val hr = dm(20f + 12f * pulse)
-            fill.shader = RadialGradient(
-                hx, hy, hr,
-                intArrayOf(argb(0.55f - 0.15f * pulse, accent), argb(0f, accent)),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            fill.style = Paint.Style.FILL
-            canvas.drawCircle(hx, hy, hr, fill)
-            fill.shader = null
-            fill.color = accent
-            canvas.drawCircle(hx, hy, dm(6.5f), fill)
-            fill.color = 0xFFFFFFFF.toInt()
-            canvas.drawCircle(hx, hy, dm(3.2f), fill)
         }
         // 已完成：上半圈外散落彩屑（取料盘真实颜色）
         if (p.finished) {
@@ -2238,7 +2202,7 @@ class DialPagerView @JvmOverloads constructor(
             textPaint.textAlign = Paint.Align.CENTER
         }
 
-        // 打印页动效（刻度流光、进度流光、指针呼吸）约 30fps；离开本页后下一拍自然停止
+        // 打印页动效（刻度流光、进度流光）约 30fps；离开本页后下一拍自然停止
         handler.postDelayed(printerTick, 33L)
     }
 
@@ -2528,43 +2492,6 @@ class DialPagerView @JvmOverloads constructor(
                 canvas.drawArc(segRect, start, segSweep * f, false, stroke)
             }
         }
-        // 4) 端点激光指针 + 发光核点（清扫中或充电中呼吸）
-        // 100% 时圆已闭合，端点指针会落在 12 点方位变成一根多余的竖线，不画
-        if (showValue && value > 0 && value < 100) {
-            val angDeg = -90f + 360f * value / 100f
-            val a = Math.toRadians(angDeg.toDouble())
-            val ux = cos(a).toFloat()
-            val uy = sin(a).toFloat()
-            val pulse = if (v.cleaning || v.charging) {
-                val phase = (t % 1.4f) / 1.4f
-                0.5f - 0.5f * cos(phase * 2f * Math.PI.toFloat())
-            } else 0f
-            stroke.shader = null
-            stroke.style = Paint.Style.STROKE
-            stroke.strokeCap = Paint.Cap.ROUND
-            stroke.strokeWidth = dm(2.4f)
-            stroke.color = argb(0.9f, accent)
-            canvas.drawLine(
-                cx + (R - dm(24f)) * ux, rcY + (R - dm(24f)) * uy,
-                cx + (R + dm(8f)) * ux, rcY + (R + dm(8f)) * uy, stroke
-            )
-            val hx = cx + R * ux
-            val hy = rcY + R * uy
-            val hr = dm(20f + 12f * pulse)
-            fill.shader = RadialGradient(
-                hx, hy, hr,
-                intArrayOf(argb(0.55f - 0.15f * pulse, accent), argb(0f, accent)),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            fill.style = Paint.Style.FILL
-            canvas.drawCircle(hx, hy, hr, fill)
-            fill.shader = null
-            fill.color = accent
-            canvas.drawCircle(hx, hy, dm(6.5f), fill)
-            fill.color = 0xFFFFFFFF.toInt()
-            canvas.drawCircle(hx, hy, dm(3.2f), fill)
-        }
-
         // 环内：状态 / 大号数值（进度或电量）/ 房间与档位
         setText(dm(21f), if (v.offline) C.GRAY else accent, 0.16f, 1)
         drawCentered(canvas, v.statusText, cx, rcY - dm(44f), dm(200f))
@@ -2703,7 +2630,7 @@ class DialPagerView @JvmOverloads constructor(
 
         if (vacProgramsOpen && page == 8) drawVacPrograms(canvas, v, accent, collect, out)
 
-        // 扫地机页动效（刻度光波、进度流光、指针呼吸）约 30fps；离开本页后下一拍自然停止
+        // 扫地机页动效（刻度光波、进度流光）约 30fps；离开本页后下一拍自然停止
         handler.postDelayed(printerTick, 33L)
     }
 
