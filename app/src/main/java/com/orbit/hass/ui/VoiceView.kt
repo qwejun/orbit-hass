@@ -52,6 +52,7 @@ class VoiceView(context: Context) : View(context) {
     private var level = 0f
     private var smoothed = 0f
     private var floor = 0f
+    private var warmup = 0
     private var target = 0
     private var longFired = false
     private val full get() = phase == "listening" || phase == "thinking" || phase == "reply"
@@ -85,6 +86,7 @@ class VoiceView(context: Context) : View(context) {
             removeCallbacks(longPress)
             smoothed = 0f
             floor = 0f
+            warmup = 0
         }
         this.phase = phase
         this.text = text
@@ -98,8 +100,8 @@ class VoiceView(context: Context) : View(context) {
             when (phase) {
                 "waiting" -> "等待唤醒"
                 "connecting" -> "连接语音"
-                "listening" -> "请说"
-                "thinking" -> "请稍候"
+                "listening" -> "正在聆听"
+                "thinking" -> "正在思考"
                 "reply" -> "收到"
                 else -> "语音不可用"
             }
@@ -110,7 +112,7 @@ class VoiceView(context: Context) : View(context) {
             phase == "connecting" -> "正在连接语音"
             else -> "$message，轻点重试，长按关闭麦克风"
         }
-        if (full && phase != "listening") caption = layoutCaption(message)
+        if (full && phase == "reply") caption = layoutCaption(message)
         invalidate()
     }
 
@@ -192,9 +194,13 @@ class VoiceView(context: Context) : View(context) {
         // 自适应底噪：静音时底噪快速跟随，说话时缓慢上升，电平按相对底噪的分贝数映射到柱高
         smoothed += (level - smoothed) * if (level > smoothed) .5f else .15f
         if (listening) {
-            floor = if (floor <= 0f) smoothed
-            else if (smoothed < floor) floor + (smoothed - floor) * .25f
-            else floor + (smoothed - floor) * .0015f
+            // 前 8 帧（约 0.3 秒）让平滑电平先收敛，再把底噪对齐到真实环境噪声，避免刚开口就出现假波形
+            warmup++
+            floor = when {
+                warmup <= 8 || floor <= 0f -> smoothed
+                smoothed < floor -> floor + (smoothed - floor) * .25f
+                else -> floor + (smoothed - floor) * .0015f
+            }
             floor = floor.coerceAtLeast(1e-5f)
         }
         val db = if (listening && floor > 0f) 20f * log10((smoothed / floor).coerceAtLeast(1e-6f)) else 0f
@@ -216,8 +222,9 @@ class VoiceView(context: Context) : View(context) {
             stroke(accent, 3.5f + energy * 2f)
             canvas.drawArc(orbit, angle, length, false, paint)
         }
+        label(canvas, title, 400f, 147f, 25f, accent)
         if (listening) {
-            // 聆听中不显示文字，正中只画波形；柱高只跟随真实采集到的声音电平，静音时是一条细线
+            // 聆听中只显示「正在聆听」，不显示「请说」；正中只画波形，柱高只跟随真实采集到的声音电平，静音时是一条细线
             for (i in -24..24) {
                 val envelope = 1f - abs(i) / 25f
                 val shape = 0.62f + 0.38f * abs(sin(i * 1.9f))
@@ -227,8 +234,18 @@ class VoiceView(context: Context) : View(context) {
                 val x = 400f + i * 11.5f
                 canvas.drawLine(x, 400f - height, x, 400f + height, paint)
             }
+        } else if (thinking) {
+            // 思考中：来回流动的波形，表示正在等待回复（不显示「请稍候」占位文字）
+            for (i in -24..24) {
+                val envelope = 1f - abs(i) / 25f
+                val wave = 0.5f + 0.5f * sin(t * 3.4f - i * 0.42f)
+                val height = 4f + 50f * envelope * (0.3f + 0.7f * wave)
+                stroke(accent, 7f)
+                paint.alpha = (90f + 160f * envelope).toInt()
+                val x = 400f + i * 11.5f
+                canvas.drawLine(x, 400f - height, x, 400f + height, paint)
+            }
         } else {
-            label(canvas, title, 400f, 147f, 25f, accent)
             caption?.let {
                 canvas.save()
                 canvas.translate(400f - it.width / 2f, 420f - it.height / 2f)

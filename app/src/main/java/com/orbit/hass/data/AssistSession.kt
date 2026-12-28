@@ -42,6 +42,7 @@ class AssistSession(
     private var manual = false
     private var audioBytes = 0
     private var transcript = ""
+    private var thinkingShown = false
     private var answer = ""
     private var url: String? = null
     private var conversation: String? = null
@@ -129,6 +130,7 @@ class AssistSession(
         woke = false
         manual = false
         transcript = ""
+        thinkingShown = false
         answer = ""
         url = null
         audioBytes = 0
@@ -160,6 +162,7 @@ class AssistSession(
         woke = true
         manual = true
         transcript = ""
+        thinkingShown = false
         answer = ""
         url = null
         audioBytes = 0
@@ -255,6 +258,8 @@ class AssistSession(
 
     private fun processing() {
         phase = Phase.PROCESSING
+        if (thinkingShown) return
+        thinkingShown = true
         notify(Signal.Thinking(transcript))
     }
 
@@ -287,12 +292,29 @@ class AssistSession(
                     flushQueued()
                 }
             } else fail("唤醒验证失败", false)
-            "stt-vad-end" -> if (phase == Phase.COMMAND) processing()
+            "stt-vad-end" -> if (phase == Phase.COMMAND) {
+                // 语音结束时通知 HA 音频流已结束；HA 在一直没人说话时 15 秒后也会发这个事件（timestamp=15000），
+                // 那种情况直接当作没听清并取消本次运行，不把整段静音送去识别（避免识别出幻觉文字后误触发设备）
+                val endAt = data.str("timestamp")?.toLongOrNull() ?: 0L
+                if (endAt in 1L..14999L) {
+                    binary(ByteArray(0))
+                    processing()
+                } else {
+                    val old = requestId
+                    send(JsonObject().apply {
+                        addProperty("type", "unsubscribe_events")
+                        addProperty("id", ++requestId)
+                        addProperty("subscription", old)
+                    })
+                    answer = if (manual) "没听清，请再说一次" else "没听清，请重新唤醒"
+                    finish()
+                }
+            }
             "stt-end" -> if (woke) {
                 transcript = data.obj("stt_output")?.str("text")?.take(360).orEmpty()
-                processing()
+                if (transcript.isNotBlank()) processing() else phase = Phase.PROCESSING
             }
-            "intent-start" -> if (woke && phase != Phase.PROCESSING) processing()
+            "intent-start" -> if (woke) processing()
             "intent-end" -> if (woke) {
                 val output = data.obj("intent_output")
                 answer = output?.obj("response")?.obj("speech")?.obj("plain")?.str("speech")?.take(600).orEmpty()
