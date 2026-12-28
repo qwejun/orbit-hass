@@ -152,6 +152,29 @@ class DialPagerView @JvmOverloads constructor(
         setPage(idx, animate = true)
     }
 
+    // 清扫开始时自动切到扫地机页：只有触发瞬间正停在待机界面才跳，正在操作/浏览其他页面不打断
+    private var vacuumWasCleaning: Boolean? = null
+
+    fun onVacuumStates(states: Map<String, HassState>, canJump: Boolean) {
+        val v = VacuumInfo.find(states)
+        if (v == null) {
+            vacuumWasCleaning = false
+            return
+        }
+        val started = v.cleaning && vacuumWasCleaning != true
+        vacuumWasCleaning = v.cleaning
+        if (!started) return
+        if (!canJump || !inStandby || drag != null || picker != null) return
+        val idx = pages.indexOfFirst { it.code == 8 }
+        if (idx < 0) return
+        standby = false
+        if (idx == pageIndex) {
+            invalidate()
+            return
+        }
+        setPage(idx, animate = true)
+    }
+
     private fun syncPages(next: List<DialPage>) {
         if (pages === next || pages == next) return
         dismissPicker()
