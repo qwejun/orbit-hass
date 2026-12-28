@@ -127,6 +127,30 @@ class DialPagerView @JvmOverloads constructor(
     private val startIndex get() = pages.indexOfFirst { it.code != CLOCK }
     private var standby = false
 
+    // 打印开始自动切到打印机页：记录上次观察到的“正在打印”状态与待处理的跳转
+    private var printerWasRunning: Boolean? = null
+    private var printerJumpPending = false
+
+    /**
+     * 每次状态刷新时调用。从不打印变为打印（或首次连上时已在打印）时置待跳转，
+     * 等界面空闲（非待机、未拖动、未弹选择器）后再翻到打印机页，避免和手势/弹层抢。
+     */
+    fun onPrinterStates(states: Map<String, HassState>, canJump: Boolean) {
+        val p = PrinterInfo.find(states)
+        if (p == null) {
+            printerWasRunning = false
+            return
+        }
+        if (p.running && printerWasRunning != true) printerJumpPending = true
+        printerWasRunning = p.running
+        if (!printerJumpPending) return
+        if (!canJump || standby || drag != null || picker != null) return
+        val idx = pages.indexOfFirst { it.code == 7 }
+        printerJumpPending = false
+        if (idx < 0 || idx == pageIndex) return
+        setPage(idx, animate = true)
+    }
+
     private fun syncPages(next: List<DialPage>) {
         if (pages === next || pages == next) return
         dismissPicker()
@@ -2235,10 +2259,7 @@ class DialPagerView @JvmOverloads constructor(
         }
         val title = pages[pageIndex].title
         drawChip(canvas, dotColor, if (title.isBlank() || page == 0 || page == 6) chipText else "$title · $connText", collect, out)
-        if (pageCount > 1) {
-            drawArrows(canvas, collect, out)
-            drawDots(canvas, collect, out)
-        }
+        if (pageCount > 1) drawDots(canvas, collect, out)
         if (collect) {
             if (animator == null) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
                 if (page == 6) listener?.onDevices(pages[pageIndex].entity)
@@ -2292,43 +2313,6 @@ class DialPagerView @JvmOverloads constructor(
 
         if (collect) {
             out.add(Hit("chip", rect.centerX(), chipY, totalW / 2f + dm(8f), h / 2f + dm(14f)) { listener?.onOpenSettings() })
-        }
-    }
-
-    private fun drawArrows(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        val r = dm(15.2f)
-        val k = dm(14.4f) / 24f
-        // 箭头与底部页点同处控制环 r=334，让外圈刻度+游标成为独立的一层
-        for (i in 0..1) {
-            val ax = if (i == 0) cx - dm(334f) else cx + dm(334f)
-            fill.shader = null
-            fill.style = Paint.Style.FILL
-            fill.color = 0x0DFFFFFF
-            canvas.drawCircle(ax, cy, r, fill)
-            stroke.shader = null
-            stroke.style = Paint.Style.STROKE
-            stroke.color = 0x14FFFFFF
-            stroke.strokeWidth = dm(1.1f)
-            canvas.drawCircle(ax, cy, r, stroke)
-
-            path.reset()
-            if (i == 0) {
-                path.moveTo(ax + (15f - 12f) * k, cy + (5f - 12f) * k)
-                path.lineTo(ax + (8f - 12f) * k, cy)
-                path.lineTo(ax + (15f - 12f) * k, cy + (19f - 12f) * k)
-            } else {
-                path.moveTo(ax + (9f - 12f) * k, cy + (5f - 12f) * k)
-                path.lineTo(ax + (16f - 12f) * k, cy)
-                path.lineTo(ax + (9f - 12f) * k, cy + (19f - 12f) * k)
-            }
-            stroke.color = 0xFF9FB0C2.toInt()
-            stroke.strokeWidth = dm(1.6f)
-            canvas.drawPath(path, stroke)
-
-            if (collect) {
-                val key = if (i == 0) "prev" else "next"
-                out.add(Hit(key, ax, cy, dm(32f), dm(32f)) { setPage(pageIndex + if (i == 0) -1 else 1) })
-            }
         }
     }
 

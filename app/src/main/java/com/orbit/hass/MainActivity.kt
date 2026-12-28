@@ -53,6 +53,10 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
             library.visibility != View.VISIBLE && !dial.choosingFunction, dial.inStandby)
     }
 
+    // 主表盘此刻是否在前台可见且无遮挡，可用于自动翻页
+    private fun canAutoJump(): Boolean = resumed && hasWindowFocus() && !overlay.isShowing &&
+        library.visibility != View.VISIBLE && !dial.choosingFunction
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         syncVoice()
@@ -69,6 +73,8 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
                 dial.enterStandby()
             }
             syncVoice()
+            // 打印开始后等回到主界面再自动翻到打印机页（弹层/设备库/未聚焦时先挂起）
+            dial.onPrinterStates(repo.states.value, canAutoJump())
             dial.invalidate()
             handler.postDelayed(this, 1000L - System.currentTimeMillis() % 1000L)
         }
@@ -128,7 +134,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // 待机时钟也显示天气和室内温湿度，状态变化时待机状态下同样要重绘
                 launch { repo.rooms.collect { dial.invalidate(); library.refresh() } }
-                launch { repo.states.collect { dial.invalidate(); library.refresh() } }
+                launch { repo.states.collect { dial.onPrinterStates(it, canAutoJump()); dial.invalidate(); library.refresh() } }
                 launch { repo.connection.collect { syncVoice(); dial.invalidate(); library.refresh() } }
                 launch { repo.bindings.collect { overlay.refreshQuick(); dial.invalidate(); library.refresh() } }
                 launch {
