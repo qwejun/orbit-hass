@@ -2059,7 +2059,8 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
         // 4) 端点激光指针：径向细线穿过环带 + 发光核点（打印中呼吸脉动，其余常亮）
-        if (p.progress > 0 && !p.offline) {
+        // 100% 时圆已闭合，端点指针会落在 12 点方位变成一根多余的竖线，不画
+        if (p.progress > 0 && p.progress < 100 && !p.offline) {
             val angDeg = -90f + 360f * p.progress / 100f
             val a = Math.toRadians(angDeg.toDouble())
             val ux = cos(a).toFloat()
@@ -2528,7 +2529,8 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
         // 4) 端点激光指针 + 发光核点（清扫中或充电中呼吸）
-        if (showValue && value > 0) {
+        // 100% 时圆已闭合，端点指针会落在 12 点方位变成一根多余的竖线，不画
+        if (showValue && value > 0 && value < 100) {
             val angDeg = -90f + 360f * value / 100f
             val a = Math.toRadians(angDeg.toDouble())
             val ux = cos(a).toFloat()

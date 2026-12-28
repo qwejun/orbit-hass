@@ -3,9 +3,9 @@
 独立 Android 应用（包名 `com.orbit.hass`，与 MIRA 无关），面向 **800×800 圆形触摸屏**（MAGNEO C110001，Android 5.1）。
 原生 Canvas 绘制可排序的设备表盘、系统页与独立待机时钟。直连 Home Assistant REST + WebSocket，不嵌 WebView，不依赖 HACS / Marketplace。
 
-**1.9.5 开发版 · versionCode 39**　[项目进度与待办](docs/PROGRESS.md) · [测试包与真机反馈](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [语音交互模拟](docs/Orbit-1.7.0-voice-demo.html)
+**1.9.6 开发版 · versionCode 40**　[项目进度与待办](docs/PROGRESS.md) · [测试包与真机反馈](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [语音交互模拟](docs/Orbit-1.7.0-voice-demo.html)
 
-已完成本地编译与模拟回归。39 版去掉时钟表盘与打印机/扫地机进度环正上方那根竖刻度；38 版扫地机页新增地图视图与「一键」程序圆盘；37 版扫地机清扫开始时若正停在待机界面会自动跳到扫地机页；36 版新增扫地机页：自动发现扫地机实体，显示电量/清扫进度 HUD 环、四角清扫/回坞/找机/档位、告警与模式、房间/面积/用时、基座水箱与耗材提醒。35 版去掉左右翻页箭头并支持打印开始自动跳到打印机页；34 版新增拓竹打印机页（HUD 分段环、三路温度、AMS 料盘与仓灯）；33 版待机页三组布局与逐点叠加的流星拖尾保持不变。
+已完成本地编译与模拟回归。40 版在扫地机/打印机进度环 100% 满环时隐藏落在 12 点方位的端点指针；39 版去掉时钟表盘与打印机/扫地机进度环正上方那根竖刻度；38 版扫地机页新增地图视图与「一键」程序圆盘；37 版扫地机清扫开始时若正停在待机界面会自动跳到扫地机页；36 版新增扫地机页：自动发现扫地机实体，显示电量/清扫进度 HUD 环、四角清扫/回坞/找机/档位、告警与模式、房间/面积/用时、基座水箱与耗材提醒。35 版去掉左右翻页箭头并支持打印开始自动跳到打印机页；34 版新增拓竹打印机页（HUD 分段环、三路温度、AMS 料盘与仓灯）；33 版待机页三组布局与逐点叠加的流星拖尾保持不变。
 
 - 详细设备与部署说明：[docs/DEVICE.md](docs/DEVICE.md)
 - 完整版本记录：[docs/CHANGELOG.md](docs/CHANGELOG.md)
@@ -204,12 +204,12 @@ orbit-hass-android/
 .\gradlew.bat :app:assembleDebug :app:assembleRelease
 ```
 
-未配置本地签名时，发布产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。请按 [签名和安装步骤](docs/DEVICE-1.7.0.md) 在设备侧处理。不要用调试签名覆盖正式版。1.9.5 验证记录见 [1.9.5 验收单](docs/DEVICE-1.9.5.md)。
+未配置本地签名时，发布产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。请按 [签名和安装步骤](docs/DEVICE-1.7.0.md) 在设备侧处理。不要用调试签名覆盖正式版。1.9.6 验证记录见 [1.9.6 验收单](docs/DEVICE-1.9.6.md)。
 
 ## 验证
 
 - 用 Node.js 运行 `node tests/webconfig.test.cjs`。完整离线检查使用 PowerShell 执行 `./tests/check.ps1`，需要 JDK 17、Gradle 8.2 和项目依赖缓存。独立安装工具链时设置 JAVA_HOME、GRADLE_HOME 和 GRADLE_USER_HOME。
-- [当前进度与回执索引](docs/PROGRESS.md)区分本地模拟结果和真机结论。1.9.5 已完成 Release 组装与真机检查，未运行完整 lint。
+- [当前进度与回执索引](docs/PROGRESS.md)区分本地模拟结果和真机结论。1.9.6 已完成 Release 组装与真机检查，未运行完整 lint。
 - 顶部历史截图来自 1.3.5，当前表盘、待机和快捷设置以开发版为准。语音交互模拟需下载单个 HTML 后打开，不使用麦克风。
 
 ---
@@ -243,6 +243,7 @@ orbit-hass-android/
 | 1.8.3 | 33 | 待机页行距重排（天气/副信息/时间/日期/室内），流星拖尾改逐点叠加修复尾巴消失 |
 | 1.9.0 | 34 | 拓竹打印机页（HUD 进度环、AMS 料盘、页内流光动效），回退全屏背景刻度动效 |
 | 1.9.1 | 35 | 去掉左右翻页箭头；打印开始自动跳到打印机页 |
+| 1.9.6 | 40 | 进度环 100% 满环时隐藏 12 点方位的端点指针 |
 | 1.9.5 | 39 | 去掉时钟表盘与打印机/扫地机进度环正上方的竖刻度 |
 | 1.9.4 | 38 | 扫地机地图视图与一键程序圆盘（地图轻点切换、button.press） |
 | 1.9.3 | 37 | 扫地机清扫开始自动跳页（仅待机界面触发） |
