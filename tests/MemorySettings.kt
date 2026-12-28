@@ -17,4 +17,7 @@ class SettingsStore(@Suppress("UNUSED_PARAMETER") context: Context) {
     fun save(s: AppSettings) { value = s }
     fun saveBindings(b: EntityBindings) { value = value.copy(bindings = b) }
     fun load() = value
+    var printerSeeded = false
+    fun printerPageSeeded() = printerSeeded
+    fun markPrinterPageSeeded() { printerSeeded = true }
 }

@@ -174,6 +174,19 @@ class HassRepository(context: Context) {
         return current.takeIf { ws === before && _connection.value.kind == ConnKind.CONNECTED && !it.insecureTls }
     }
 
+    // 首次连上并发现拓竹实体时，把「打印机」系统页补到时钟页之前；只执行一次
+    private fun seedPrinterPage(list: List<HassState>) {
+        if (store.printerPageSeeded()) return
+        if (PrinterInfo.find(list.associateBy { it.entityId }) == null) return
+        store.markPrinterPageSeeded()
+        val b = _bindings.value
+        if (b.pages.any { it.kind == "printer" }) return
+        val pages = b.pages.toMutableList()
+        val clock = pages.indexOfFirst { it.kind == "clock" }
+        pages.add(if (clock >= 0) clock else pages.size, DialPage("printer"))
+        updateBindings(b.copy(pages = pages))
+    }
+
     fun updateBindings(b: EntityBindings) {
         _bindings.value = b
         settings = settings.copy(bindings = b)
@@ -212,6 +225,7 @@ class HassRepository(context: Context) {
             val list = res.value
             if (res.ok && list != null) {
                 _states.value = list.associateBy { it.entityId }
+                seedPrinterPage(list)
             }
             if (!running || epoch != generation.get()) return@launch
             openSocket(c)

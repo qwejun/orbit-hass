@@ -204,5 +204,74 @@ fun main() {
         StandbyInfo.aqiLevel(201) == "重度" && StandbyInfo.aqiLevel(301) == "严重")
     println("PASS: standby weather, indoor sensors, auto-skip outdoor, toggles, missing entities")
     println("PASS: standby high/low, rotating details, AQI levels, wind angle")
-}
 
+    // 拓竹打印机快照（字段取自本机 HA x2d_20p6bj631300043 实体）
+    fun pst(id: String, state: String, attrs: String = "{}") = HassState(id, state, JsonParser.parseString(attrs).asJsonObject)
+    val pfx = "x2d_20p6bj631300043"
+    val printerStates = listOf(
+        pst("sensor.${pfx}_print_status", "running"),
+        pst("sensor.${pfx}_print_progress", "42"),
+        pst("sensor.${pfx}_task_name", "特斯拉EAP_1 + 特斯拉EAP_2", """{"ams_mapping":[{"ams":0,"tray":3}]}"""),
+        pst("sensor.${pfx}_current_layer", "45"),
+        pst("sensor.${pfx}_total_layer_count", "101"),
+        pst("sensor.${pfx}_remaining_time", "1.4"),
+        pst("sensor.${pfx}_print_elapsed_time", "0.7"),
+        pst("sensor.${pfx}_print_weight", "23.79"),
+        pst("sensor.${pfx}_nozzle_temperature", "215"),
+        pst("sensor.${pfx}_nozzle_target_temperature", "220"),
+        pst("sensor.${pfx}_bed_temperature", "60"),
+        pst("sensor.${pfx}_bed_target_temperature", "60"),
+        pst("sensor.${pfx}_chamber_temperature", "35"),
+        pst("sensor.${pfx}_chamber_target_temperature", "0"),
+        pst("sensor.${pfx}_speed_profile", "sport"),
+        pst("sensor.${pfx}_ams_1_tray_1", "Empty", """{"color":"#00000000"}"""),
+        pst("sensor.${pfx}_ams_1_tray_2", "Bambu PLA Matte", """{"color":"#FFFFFFFF"}"""),
+        pst("sensor.${pfx}_ams_1_tray_3", "Bambu PLA Basic", """{"color":"#336699FF"}"""),
+        pst("sensor.${pfx}_ams_1_tray_4", "Bambu PLA Basic", """{"color":"#22CC88FF"}"""),
+        pst("sensor.${pfx}_ams_1_humidity", "41"),
+        pst("sensor.${pfx}_active_tray", "none"),
+        pst("sensor.${pfx}_printer_name", "3DP-20P-043"),
+        pst("light.${pfx}_chamber_light", "off"),
+        pst("binary_sensor.${pfx}_hms_errors", "off"),
+        pst("binary_sensor.${pfx}_print_error", "off")
+    ).associateBy { it.entityId }
+    val pr = PrinterInfo.find(printerStates)!!
+    check(pr.prefix == pfx && pr.model == "X2D" && pr.name == "3DP-20P-043")
+    check(pr.running && !pr.paused && pr.statusText == "打印中" && pr.progress == 42)
+    check(pr.task == "特斯拉EAP_1 + 特斯拉EAP_2" && pr.layer == "45 / 101 层" && pr.speed == "运动")
+    check(pr.remaining == "剩余 1 小时 24 分" && pr.elapsed == "42 分钟")
+    check(pr.nozzle.text() == "215/220°" && pr.bed.text() == "60/60°" && pr.chamber.text() == "35°")
+    check(pr.nozzle.heating && !pr.chamber.heating)
+    check(pr.trays.size == 4 && pr.trays[0].empty && !pr.trays[1].empty)
+    check(pr.trays[1].color == 0xFFFFFFFF.toInt() && pr.trays[2].color == 0xFF336699.toInt())
+    check(pr.activeTray?.slot == 4) // active_tray=none 时按 ams_mapping 的 tray 3 推得料盘 4
+    check(pr.amsHumidity == 41 && pr.lightEntity == "light.${pfx}_chamber_light" && !pr.lightOn && pr.errorCount == 0)
+    // 暂停：保留进度与剩余时间；完成：固定 100% 并显示重量
+    val paused = printerStates + ("sensor.${pfx}_print_status" to pst("sensor.${pfx}_print_status", "pause"))
+    val pp2 = PrinterInfo.find(paused)!!
+    check(pp2.paused && pp2.progress == 42 && pp2.remaining == "剩余 1 小时 24 分")
+    val fin = printerStates + ("sensor.${pfx}_print_status" to pst("sensor.${pfx}_print_status", "finish")) +
+        ("sensor.${pfx}_remaining_time" to pst("sensor.${pfx}_remaining_time", "0.0"))
+    val fp = PrinterInfo.find(fin)!!
+    check(fp.finished && fp.progress == 100 && fp.remaining == null && fp.weight == "23.8 g")
+    // 空闲不沿用上一次 100%；离线、失败、错误计数
+    val idle = printerStates + ("sensor.${pfx}_print_status" to pst("sensor.${pfx}_print_status", "idle")) +
+        ("sensor.${pfx}_print_progress" to pst("sensor.${pfx}_print_progress", "100"))
+    val ip = PrinterInfo.find(idle)!!
+    check(ip.idle && ip.progress == 0 && ip.task == null)
+    val off = printerStates + ("sensor.${pfx}_print_status" to pst("sensor.${pfx}_print_status", "unavailable"))
+    check(PrinterInfo.find(off)!!.offline)
+    val bad = printerStates + ("sensor.${pfx}_print_status" to pst("sensor.${pfx}_print_status", "failed")) +
+        ("binary_sensor.${pfx}_hms_errors" to pst("binary_sensor.${pfx}_hms_errors", "on", """{"Count":2}""")) +
+        ("binary_sensor.${pfx}_print_error" to pst("binary_sensor.${pfx}_print_error", "on"))
+    val bp = PrinterInfo.find(bad)!!
+    check(bp.failed && bp.errorCount == 3)
+    check(PrinterInfo.find(emptyMap()) == null)
+    check(PrinterInfo.duration(0.02) == "1 分钟" && PrinterInfo.duration(2.0) == "2 小时" && PrinterInfo.duration(2.5) == "2 小时 30 分")
+    // 打印机页是可读写的第 8 种页面，且不进默认表盘
+    check(DialPage.kinds.last() == "printer")
+    check(DialPage.defaults().size == 6 && DialPage.defaults().none { it.kind == "printer" })
+    val pg = DialPage.read(JsonParser.parseString("""[{"kind":"printer"},{"kind":"clock"}]"""))
+    check(pg != null && pg[0].code == 7 && pg[1].code == 5)
+    println("PASS: printer snapshot, progress, layers, temps, AMS trays, finish/pause/idle/offline/failed")
+}

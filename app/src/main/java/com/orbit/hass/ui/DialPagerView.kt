@@ -33,6 +33,7 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.drawable.DrawableCompat
 import com.orbit.hass.R
 import com.orbit.hass.data.PageSlide
+import com.orbit.hass.data.PrinterInfo
 import com.orbit.hass.data.DialDrag
 import com.orbit.hass.data.DialPage
 import com.orbit.hass.data.DeviceCatalog
@@ -166,6 +167,8 @@ class DialPagerView @JvmOverloads constructor(
     private var longPressAction: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    // 打印机页动效约 30fps 刷新（刻度流光、进度流光、指针呼吸）
+    private val printerTick = Runnable { invalidate() }
     private val longPressRunnable = Runnable {
         val a = longPressAction?.takeIf { sameTarget() && hits.any { it.key == pressedKey } }
         resetTouch()
@@ -628,6 +631,7 @@ class DialPagerView @JvmOverloads constructor(
         nodeOrder = spec.order
         when (spec.code) {
             6 -> drawDevice(canvas, states, b, spec, collect, out)
+            7 -> drawPrinter(canvas, states, collect, out)
             0 -> drawOverview(canvas, states, spec.bindings(b), collect, out)
             1 -> drawLights(canvas, states, b, collect, out)
             2 -> drawClimate(canvas, states, b, collect, out)
@@ -1825,6 +1829,352 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
+    // ------------------------------------------------------------- printer
+
+    private fun printerAccent(p: PrinterInfo): Int = when {
+        p.failed -> C.RED
+        p.running -> C.ACCENT2
+        p.paused -> 0xFFFFC76A.toInt()
+        p.finished -> 0xFF6EF0B5.toInt()
+        p.offline -> C.GRAY
+        else -> 0xFF5E7A93.toInt()
+    }
+
+    /** 两色按 t 混合（含 alpha），用于进度段由暗到亮的渐变。 */
+    private fun mixColor(a: Int, b: Int, t: Float): Int {
+        val tt = t.coerceIn(0f, 1f)
+        val aa = (a ushr 24) and 0xFF
+        val ba = (b ushr 24) and 0xFF
+        val ar = (a shr 16) and 0xFF
+        val ag = (a shr 8) and 0xFF
+        val ab = a and 0xFF
+        val br = (b shr 16) and 0xFF
+        val bg = (b shr 8) and 0xFF
+        val bb = b and 0xFF
+        val al = (aa + (ba - aa) * tt).toInt().coerceIn(0, 255)
+        val r = (ar + (br - ar) * tt).toInt().coerceIn(0, 255)
+        val g = (ag + (bg - ag) * tt).toInt().coerceIn(0, 255)
+        val bl = (ab + (bb - ab) * tt).toInt().coerceIn(0, 255)
+        return (al shl 24) or (r shl 16) or (g shl 8) or bl
+    }
+
+    private fun drawPrinter(canvas: Canvas, states: Map<String, HassState>, collect: Boolean, out: MutableList<Hit>) {
+        handler.removeCallbacks(printerTick)
+        val p = PrinterInfo.find(states)
+        if (p == null) {
+            drawHubBase(canvas)
+            setText(dm(14f), C.TEXT2, 0.3f)
+            drawCentered(canvas, "拓竹打印机", cx, cy - dm(58f), dm(240f))
+            setText(dm(30f), C.TEXT, 0.02f, 1)
+            drawCentered(canvas, "未发现打印机", cx, cy - dm(6f), dm(260f))
+            setText(dm(16f), C.TEXT2, 0.04f)
+            drawCentered(canvas, "在 Home Assistant 添加 Bambu Lab 集成后自动显示", cx, cy + dm(44f), dm(250f))
+            return
+        }
+        val accent = printerAccent(p)
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        // 动效时钟（秒）：只在打印机页可见时由 printerTick 驱动
+        val t = (SystemClock.uptimeMillis() % 100_000_000L) / 1000f
+
+        // 顶部：型号与名称；右侧仓灯按钮
+        setText(dm(17f), C.LABEL, 0.12f)
+        drawCentered(canvas, "拓竹 ${p.model} · ${p.name}", cx, cy - dm(250f), dm(250f))
+        if (p.lightEntity != null) {
+            val lx = cx + dm(148f)
+            val ly = cy - dm(256f)
+            fill.style = Paint.Style.FILL
+            if (p.lightOn) {
+                fill.shader = RadialGradient(lx, ly, dm(32f), 0x40FFD58A, 0x00FFD58A, Shader.TileMode.CLAMP)
+                canvas.drawCircle(lx, ly, dm(32f), fill)
+            }
+            fill.shader = null
+            fill.color = if (p.lightOn) 0xFFFFD58A.toInt() else 0x4D93A5B8
+            canvas.drawCircle(lx, ly, dm(8.5f), fill)
+            fill.color = if (p.lightOn) 0xFFFFEBC6.toInt() else 0x338A9CAF
+            canvas.drawRoundRect(RectF(lx - dm(4.4f), ly + dm(6.4f), lx + dm(4.4f), ly + dm(12.4f)), dm(2f), dm(2f), fill)
+            if (p.lightOn) {
+                stroke.shader = null
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.strokeWidth = dm(1.6f)
+                stroke.color = 0x99FFD58A.toInt()
+                for (i in 0 until 3) {
+                    val a = Math.toRadians((-150 + i * 60).toDouble())
+                    canvas.drawLine(
+                        lx + dm(15f) * cos(a).toFloat(), ly + dm(15f) * sin(a).toFloat(),
+                        lx + dm(21f) * cos(a).toFloat(), ly + dm(21f) * sin(a).toFloat(), stroke
+                    )
+                }
+            }
+            if (collect) out.add(Hit("printerLight", lx, ly, dm(34f), dm(34f)) {
+                if (connected) repo.callService("light", "toggle", p.lightEntity)
+            })
+        }
+
+        // 进度环（HUD 风格）：柔光底 → 外围细环与刻度针 → 60 段弧形栅格 → 端点激光指针
+        val rcY = cy - dm(18f)
+        val R = dm(148f)
+        val segRect = RectF(cx - R, rcY - R, cx + R, rcY + R)
+        val sweepPct = 360f * p.progress.coerceIn(0, 100) / 100f
+        // 1) 整段进度垫一层很淡的辉光，给分段环垫出体积，不抢主环
+        if (p.progress > 0) {
+            stroke.shader = null
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeCap = Paint.Cap.ROUND
+            stroke.strokeWidth = dm(24f)
+            stroke.color = argb(0.10f, accent)
+            canvas.drawArc(segRect, -90f, if (p.progress >= 100) 360f else sweepPct, false, stroke)
+        }
+        // 2) 外围细环 + 每 15° 一根刻度针（90° 方位更长更亮，进度经过的针被点亮）
+        val rOut = R + dm(16f)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = dm(1.2f)
+        stroke.color = 0x1FFFFFFF
+        canvas.drawCircle(cx, rcY, rOut, stroke)
+        for (i in 0 until 24) {
+            val deg = i * 15f
+            val a = Math.toRadians((deg - 90f).toDouble())
+            val major = i % 6 == 0
+            val r0 = rOut + dm(4f)
+            val r1 = rOut + dm(if (major) 13f else 6.5f)
+            val lit = p.progress > 0 && deg <= p.progress * 3.6f + 0.01f
+            // 一圈缓慢流动的光波：每根针的亮度轻轻起伏（波长约 12 根针），不改变长度
+            val wave = 0.5f + 0.5f * sin(t * 1.6f - i * 0.52f)
+            stroke.strokeWidth = dm(if (major) 2f else 1.3f)
+            stroke.color = when {
+                lit -> argb((if (major) 0.85f else 0.55f) * (0.58f + 0.42f * wave), accent)
+                major -> argb(0.38f * (0.35f + 0.65f * wave), 0xFFFFFFFF.toInt())
+                else -> argb(0.20f * (0.28f + 0.72f * wave), 0xFFFFFFFF.toInt())
+            }
+            canvas.drawLine(
+                cx + r0 * cos(a).toFloat(), rcY + r0 * sin(a).toFloat(),
+                cx + r1 * cos(a).toFloat(), rcY + r1 * sin(a).toFloat(), stroke
+            )
+        }
+        // 3) 主环：60 段弧形栅格，每段 6° 画 4.4°、留 1.6° 缝；越靠近端点越亮（轻微白化）
+        val segs = 60
+        val segDeg = 360f / segs
+        val segSweep = segDeg - 1.6f
+        val done = p.progress.coerceIn(0, 100) / 100f * segs
+        // 已完成弧上的柔和流光：在完成段内来回（三角波），不越界
+        val flowPos = if (done >= 1.5f) {
+            val phase = (t / 3.6f) % 1f
+            val tri = if (phase < 0.5f) phase * 2f else 2f - phase * 2f
+            tri * done
+        } else -10f
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = dm(11f)
+        for (i in 0 until segs) {
+            val start = -90f + i * segDeg
+            val f = (done - i).coerceIn(0f, 1f)
+            if (f <= 0f) {
+                // 未完成段：轻微的流动暗波，像待点亮的格子
+                val dim = 0.06f + 0.075f * (0.5f + 0.5f * sin(t * 1.2f - i * 0.32f))
+                stroke.color = argb(dim, 0xFFFFFFFF.toInt())
+                canvas.drawArc(segRect, start, segSweep, false, stroke)
+            } else {
+                val frac = (i + 0.5f) / segs
+                var a = 0.58f + 0.42f * frac
+                var wm = 0.20f * frac
+                if (flowPos > -1f) {
+                    val sd = abs(i + 0.5f - flowPos)
+                    val se = (1f - sd / 3.2f).coerceAtLeast(0f).let { it * it }
+                    if (se > 0.02f) {
+                        a = min(1f, a + 0.35f * se)
+                        wm = maxOf(wm, 0.65f * se)
+                    }
+                }
+                stroke.color = argb(a, mixColor(accent, 0xFFFFFFFF.toInt(), wm))
+                canvas.drawArc(segRect, start, segSweep * f, false, stroke)
+            }
+        }
+        // 4) 端点激光指针：径向细线穿过环带 + 发光核点（打印中呼吸脉动，其余常亮）
+        if (p.progress > 0 && !p.offline) {
+            val angDeg = -90f + 360f * p.progress / 100f
+            val a = Math.toRadians(angDeg.toDouble())
+            val ux = cos(a).toFloat()
+            val uy = sin(a).toFloat()
+            val pulse = if (p.running) {
+                val phase = (t % 1.4f) / 1.4f
+                0.5f - 0.5f * cos(phase * 2f * Math.PI.toFloat())
+            } else 0f
+            stroke.shader = null
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeCap = Paint.Cap.ROUND
+            stroke.strokeWidth = dm(2.4f)
+            stroke.color = argb(0.9f, accent)
+            canvas.drawLine(
+                cx + (R - dm(24f)) * ux, rcY + (R - dm(24f)) * uy,
+                cx + (R + dm(8f)) * ux, rcY + (R + dm(8f)) * uy, stroke
+            )
+            val hx = cx + R * ux
+            val hy = rcY + R * uy
+            val hr = dm(20f + 12f * pulse)
+            fill.shader = RadialGradient(
+                hx, hy, hr,
+                intArrayOf(argb(0.55f - 0.15f * pulse, accent), argb(0f, accent)),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+            )
+            fill.style = Paint.Style.FILL
+            canvas.drawCircle(hx, hy, hr, fill)
+            fill.shader = null
+            fill.color = accent
+            canvas.drawCircle(hx, hy, dm(6.5f), fill)
+            fill.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(hx, hy, dm(3.2f), fill)
+        }
+        // 已完成：上半圈外散落彩屑（取料盘真实颜色）
+        if (p.finished) {
+            val palette = (p.trays.filter { !it.empty }.map { it.color } +
+                listOf(accent, 0xFFFFD58A.toInt(), C.ACCENT2, 0xFFFF9AA8.toInt())).distinct()
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            for (i in 0 until 16) {
+                val a = Math.toRadians((-172f + i * 164f / 15f).toDouble())
+                val rr = R + dm(26f + (i % 4) * 5f)
+                fill.color = argb(0.85f, palette[i % palette.size])
+                canvas.drawCircle(cx + rr * cos(a).toFloat(), rcY + rr * sin(a).toFloat(), dm(2.4f + (i % 3) * 1.1f), fill)
+            }
+        }
+
+        // 环内：状态 / 大号百分比（数字与 % 分开排版，% 上标提亮）/ 层数与速度
+        setText(dm(21f), if (p.offline) C.GRAY else accent, 0.16f, 1)
+        drawCentered(canvas, if (p.offline) "离线" else p.statusText, cx, rcY - dm(46f), dm(250f))
+        if (p.idle || p.offline) {
+            setText(dm(66f), C.TEXT3, 0f, 3)
+            drawCentered(canvas, "—", cx, rcY + dm(30f), dm(240f))
+        } else {
+            val num = p.progress.toString()
+            val numSize = dm(104f)
+            val numColor = when {
+                p.failed -> C.RED
+                p.finished -> accent
+                else -> C.TEXT
+            }
+            setText(numSize, numColor, 0f, 3)
+            val nw = textPaint.measureText(num)
+            setText(dm(38f), argb(0.85f, accent), 0f, 1)
+            val pw = textPaint.measureText("%")
+            val gap = dm(3f)
+            val total = nw + gap + pw
+            val left = cx - total / 2f
+            val baseY = rcY + dm(38f)
+            setText(numSize, numColor, 0f, 3)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(num, left, baseY, textPaint)
+            setText(dm(38f), argb(0.85f, accent), 0f, 1)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText("%", left + nw + gap, baseY - dm(40f), textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        }
+        // 数字上方两侧的 HUD 角弧，收束"仪表"的视觉框
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dm(2.2f)
+        stroke.color = argb(if (p.offline) 0.16f else 0.28f + 0.12f * (0.5f + 0.5f * sin(t * 1.6f)), accent)
+        val br = dm(132f)
+        val brRect = RectF(cx - br, rcY - br, cx + br, rcY + br)
+        canvas.drawArc(brRect, -66f, 30f, false, stroke)
+        canvas.drawArc(brRect, -144f, 30f, false, stroke)
+        val sub = listOfNotNull(
+            p.layer.takeIf { !p.idle && !p.offline },
+            p.speed.takeIf { p.running || p.paused }
+        ).joinToString(" · ")
+        if (sub.isNotEmpty()) {
+            setText(dm(19f), C.TEXT2, 0.05f)
+            drawCentered(canvas, sub, cx, rcY + dm(84f), dm(280f))
+        }
+
+        // 任务名（空闲显示提示）
+        val taskLine = when {
+            p.offline -> "打印机离线"
+            p.task != null -> p.task
+            p.finished -> "已完成"
+            p.failed -> "打印失败"
+            else -> "等待打印任务"
+        }
+        setText(dm(20f), if (p.task != null && !p.offline) C.TEXT else C.TEXT3, 0.02f)
+        drawCentered(canvas, taskLine, cx, cy + dm(190f), dm(310f))
+
+        // 温度三列：喷嘴 / 热床 / 仓温，加热中橙色、到位青色
+        val cols = listOf(
+            Triple("喷嘴", p.nozzle, cx - dm(112f)),
+            Triple("热床", p.bed, cx),
+            Triple("仓温", p.chamber, cx + dm(112f))
+        )
+        for ((label, t, tx) in cols) {
+            setText(dm(14.5f), C.LABEL, 0.12f)
+            drawCentered(canvas, label, tx, cy + dm(226f), dm(120f))
+            val vc = when {
+                !t.heating -> C.TEXT2
+                t.current != null && t.current >= (t.target ?: 0.0) - 3.0 -> C.ACCENT2
+                else -> C.ORANGE
+            }
+            setText(dm(23f), vc, 0.01f, 1)
+            drawCentered(canvas, t.text(), tx, cy + dm(258f), dm(120f))
+        }
+
+        // 底部：AMS 料盘色点 + 剩余时间/用量/湿度
+        val note = when {
+            p.offline -> null
+            p.finished -> p.weight?.let { "用量 $it" } ?: p.elapsed?.let { "用时 $it" } ?: "已完成"
+            p.failed -> if (p.errorCount > 0) "错误 ${p.errorCount} 项" else "打印失败"
+            p.running || p.paused -> p.remaining ?: p.elapsed?.let { "已用 $it" }
+            else -> p.amsHumidity?.let { "AMS 湿度 $it%" }
+        }
+        val sr = dm(10.5f)
+        val sgap = dm(8f)
+        val spoolW = if (p.trays.isEmpty()) 0f else p.trays.size * sr * 2 + (p.trays.size - 1) * sgap
+        setText(dm(18f), if (p.failed) C.RED else C.TEXT2, 0.03f)
+        val noteW = if (note != null) textPaint.measureText(note) else 0f
+        val between = if (p.trays.isNotEmpty() && note != null) dm(16f) else 0f
+        var x = cx - (spoolW + between + noteW) / 2f
+        val rowY = cy + dm(292f)
+        for (t in p.trays) {
+            val tx = x + sr
+            if (t.active) {
+                fill.shader = RadialGradient(tx, rowY, dm(25f), argb(0.40f, t.color), argb(0f, t.color), Shader.TileMode.CLAMP)
+                fill.style = Paint.Style.FILL
+                canvas.drawCircle(tx, rowY, dm(25f), fill)
+                fill.shader = null
+            }
+            if (t.empty) {
+                stroke.shader = null
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.strokeWidth = dm(1.6f)
+                stroke.color = 0x3DFFFFFF
+                canvas.drawCircle(tx, rowY, sr - dm(1.2f), stroke)
+            } else {
+                fill.shader = null
+                fill.style = Paint.Style.FILL
+                fill.color = t.color
+                canvas.drawCircle(tx, rowY, sr, fill)
+                stroke.shader = null
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeWidth = if (t.active) dm(2.2f) else dm(1.4f)
+                // 深色/黑色耗材在深色背景上也要看得见，非空盘统一描一圈浅色边
+                stroke.color = if (t.active) 0xFFFFFFFF.toInt() else 0x66FFFFFF
+                canvas.drawCircle(tx, rowY, if (t.active) sr + dm(3.4f) else sr, stroke)
+            }
+            x += sr * 2 + sgap
+        }
+        if (note != null) {
+            setText(dm(18f), if (p.failed) C.RED else C.TEXT2, 0.03f)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(note, x + between, rowY + dm(6f), textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        }
+
+        // 打印页动效（刻度流光、进度流光、指针呼吸）约 30fps；离开本页后下一拍自然停止
+        handler.postDelayed(printerTick, 33L)
+    }
+
     // -------------------------------------------------------------- overlays
 
     private fun drawOverlays(
@@ -1871,6 +2221,16 @@ class DialPagerView @JvmOverloads constructor(
                 "$label · $status"
             }
             3 -> "音箱 · ${mediaStatus(b.mediaPlayer?.let { states[it] })}"
+            7 -> {
+                val p = PrinterInfo.find(states)
+                val st = when {
+                    p == null -> "未发现打印机"
+                    p.offline -> "离线"
+                    p.running -> "${p.statusText} ${p.progress}%"
+                    else -> p.statusText
+                }
+                "打印机 · $st"
+            }
             else -> "环境 · $connText"
         }
         val title = pages[pageIndex].title

@@ -58,6 +58,13 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_BINDINGS, gson.toJson(bindings)).apply()
     }
 
+    /** 发现拓竹打印机后自动补入「打印机」页只做一次，之后尊重用户在网页上的增删。 */
+    fun printerPageSeeded(): Boolean = prefs.getBoolean(KEY_PRINTER_SEEDED, false)
+
+    fun markPrinterPageSeeded() {
+        prefs.edit().putBoolean(KEY_PRINTER_SEEDED, true).apply()
+    }
+
     private fun parseBindings(raw: String?): EntityBindings {
         if (raw.isNullOrBlank()) return EntityBindings()
         return try {
@@ -176,5 +183,6 @@ class SettingsStore(context: Context) {
         private const val KEY_TOKEN_EXPIRES = "token_expires_at"
         private const val KEY_AUTH_USER = "auth_user"
         private const val KEY_ALIAS = "orbit_token_key"
+        private const val KEY_PRINTER_SEEDED = "printer_page_seeded"
     }
 }

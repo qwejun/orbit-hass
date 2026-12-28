@@ -116,11 +116,11 @@ ac.functions = ['power','mode','temperature','fan','swing','status'].map(k=>({ke
 aux.functions = [{key:aux.entityId+'#power',label:'辅助'}]
 other.functions = [{key:other.entityId+'#power',label:'其他'}]
 ctx.applyBindings({})
-assert.equal(extract().pages.length,6)
+assert.equal(extract().pages.length,7)
 assert.equal(ctx.addPage('device',ac.entityId),true)
 assert.equal(ctx.addPage('device',aux.entityId),false)
 assert.equal(ctx.addPage('device','missing.id'),false)
-ctx.movePage(6,0)
+ctx.movePage(7,0)
 ctx.swapTiles(0,1)
 assert.equal(ctx.setFunction(1,other.functions[0].key),false)
 assert.equal(ctx.setFunction(1,aux.functions[0].key),true)
@@ -132,7 +132,7 @@ assert.deepEqual(first.slots,[aux.functions[0].key,ac.functions[3].key,ac.functi
 ctx.applyBindings(extract())
 assert.deepEqual(extract().pages[0],first)
 ctx.removePage()
-assert.equal(extract().pages.length,6)
+assert.equal(extract().pages.length,7)
 ctx.undoPage()
 assert.deepEqual(extract().pages[0],first)
 ctx.applyBindings({pages:[first,ctx.makePage('clock')]})
@@ -188,3 +188,22 @@ ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:null,stand
 ctx.applyBindings({standbyIndoor:false})
 assert.equal(ctx.standbyIndoorText(extract()),'')
 console.log('PASS: standby weather and indoor toggles, entity choice, preview text, outdoor skip')
+
+// printer page (Bambu Lab) preview summary
+states.push({entityId:'sensor.x2d_1_print_status',name:'X2D 打印状态',domain:'sensor',state:'running'})
+states.push({entityId:'sensor.x2d_1_print_progress',name:'X2D 打印进度',domain:'sensor',state:'42'})
+states.push({entityId:'sensor.x2d_1_nozzle_temperature',name:'X2D 喷嘴温度',domain:'sensor',state:'215'})
+states.push({entityId:'sensor.x2d_1_bed_temperature',name:'X2D 热床温度',domain:'sensor',state:'60.4'})
+ctx.applyBindings({pages:[{kind:'printer',entity:'',title:'',order:[0,1,2,3],slots:[null,null,null,null]}]})
+var pv = ctx.printerSummary()
+assert.equal(pv.text, '打印中')
+assert.equal(pv.progress, 42)
+assert.equal(Math.round(pv.nozzle), 215)
+assert.equal(Math.round(pv.bed), 60)
+assert.equal(ctx.previewTiles(extract().pages[0], extract(), [])[0].status, '42%')
+states.find(s=>s.entityId==='sensor.x2d_1_print_status').state = 'finish'
+ctx.applyBindings({})
+assert.equal(ctx.printerSummary().progress, 100)
+assert.equal(ctx.printerSummary().text, '已完成')
+assert.equal(ctx.addPage('printer'), false) // 默认表盘已含打印机页
+console.log('PASS: printer summary, progress, finish, template present')
