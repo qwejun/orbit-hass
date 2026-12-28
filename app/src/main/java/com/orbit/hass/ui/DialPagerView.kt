@@ -659,8 +659,10 @@ class DialPagerView @JvmOverloads constructor(
         val travel = drag?.takeIf { it.mode == DialDrag.Mode.PAGE }?.travel ?: 0f
         val cursor = if (travel > 0) 15f - travel * 16f else 45f - travel * 16f
         for (i in 0 until 60) {
+            // 12 点方位（正上方）不画刻度：那一根竖线在时钟页顶上像多出来的“1”，整圈也不缺它
+            if (i == 0) continue
             val deg = i * 6f - 90f
-            // 12/3/6/9 四个整点刻度加长加亮，与 5 分钟刻度形成层次
+            // 3/6/9 三个整点刻度加长加点亮，与 5 分钟刻度形成层次
             val quarter = i % 15 == 0
             val major = i % 5 == 0
             val a = Math.toRadians(deg.toDouble())
@@ -1989,7 +1991,7 @@ class DialPagerView @JvmOverloads constructor(
             stroke.color = argb(0.10f, accent)
             canvas.drawArc(segRect, -90f, if (p.progress >= 100) 360f else sweepPct, false, stroke)
         }
-        // 2) 外围细环 + 每 15° 一根刻度针（90° 方位更长更亮，进度经过的针被点亮）
+        // 2) 外围细环 + 每 15° 一根刻度针（90° 方位更长更亮，进度经过的针被点亮）；正上方那根不画，免得像竖着的“1”
         val rOut = R + dm(16f)
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
@@ -1997,7 +1999,7 @@ class DialPagerView @JvmOverloads constructor(
         stroke.strokeWidth = dm(1.2f)
         stroke.color = 0x1FFFFFFF
         canvas.drawCircle(cx, rcY, rOut, stroke)
-        for (i in 0 until 24) {
+        for (i in 1 until 24) {
             val deg = i * 15f
             val a = Math.toRadians((deg - 90f).toDouble())
             val major = i % 6 == 0
@@ -2461,7 +2463,7 @@ class DialPagerView @JvmOverloads constructor(
             stroke.color = argb(0.10f, accent)
             canvas.drawArc(segRect, -90f, if (value >= 100) 360f else sweepPct, false, stroke)
         }
-        // 2) 外围细环 + 每 15° 一根刻度针（90° 方位更长更亮，经过的针点亮，整圈流动光波）
+        // 2) 外围细环 + 每 15° 一根刻度针（90° 方位更长更亮，经过的针点亮，整圈流动光波）；正上方那根不画，免得像竖着的“1”
         val rOut = R + dm(16f)
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
@@ -2469,7 +2471,7 @@ class DialPagerView @JvmOverloads constructor(
         stroke.strokeWidth = dm(1.2f)
         stroke.color = 0x1FFFFFFF
         canvas.drawCircle(cx, rcY, rOut, stroke)
-        for (i in 0 until 24) {
+        for (i in 1 until 24) {
             val deg = i * 15f
             val a = Math.toRadians((deg - 90f).toDouble())
             val major = i % 6 == 0
