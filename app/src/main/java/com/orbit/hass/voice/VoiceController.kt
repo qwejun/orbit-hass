@@ -100,7 +100,7 @@ class VoiceController(
         allowed = foreground
         if (clock != isClock) {
             clock = isClock
-            view.show(phase, message, 0f)
+            view.show(phase, message, 0f, isClock)
         }
         if (!foreground || !enabled || repo.connection.value.kind != ConnKind.CONNECTED) {
             if (active) stop()
@@ -115,7 +115,7 @@ class VoiceController(
     private fun show(state: String, text: String = "", level: Float = 0f) {
         phase = state
         message = text
-        view.show(state, text, level)
+        view.show(state, text, level, clock)
     }
 
     private fun connect() {
@@ -156,7 +156,7 @@ class VoiceController(
                         if (!enabled || !allowed || repo.connection.value.kind != ConnKind.CONNECTED) stop()
                         else {
                             session?.accept(bytes)
-                            if (phase == "listening") view.show(phase, message, level)
+                            if (phase == "listening") view.show(phase, message, level, clock)
                         }
                     }, { problem(it, false) })
                 }

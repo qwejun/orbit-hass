@@ -33,7 +33,10 @@ class VoiceView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val type = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F8FF.toInt() }
-    private val mic = RectF(510f, 688f, 570f, 748f)
+    // 顶部居中、大圆里面的空白区（时钟页「晴」字上方），只画麦克风图标，不画外圈。
+    // 时钟页上方没有状态胶囊，图标更靠上；其余页面避让顶部状态胶囊。
+    private val mic = RectF(370f, 94f, 430f, 154f)
+    private var onClock = false
     private val mute = RectF(204f, 582f, 382f, 652f)
     private val dismiss = RectF(418f, 582f, 596f, 652f)
     private val orbit = RectF(48f, 48f, 752f, 752f)
@@ -67,8 +70,14 @@ class VoiceView(context: Context) : View(context) {
         isLongClickable = true
     }
 
-    fun show(phase: String, text: String, level: Float) {
+    fun show(phase: String, text: String, level: Float, clock: Boolean = false) {
         this.level = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+        if (this.onClock != clock) {
+            onClock = clock
+            val top = if (clock) 104f else 124f
+            mic.set(370f, top - 30f, 430f, top + 30f)
+            invalidate()
+        }
         if (this.phase == phase && this.text == text) return
         if (this.phase != phase) {
             target = 0
@@ -162,19 +171,15 @@ class VoiceView(context: Context) : View(context) {
             "connecting" -> 0xFFB4CBE6.toInt()
             else -> red
         }
-        fill(if (phase == "error") 0xCC2A1A20.toInt() else 0xCC0E1B2A.toInt())
-        canvas.drawOval(mic, paint)
-        stroke(color, 1.4f)
-        paint.alpha = 150
-        canvas.drawOval(mic, paint)
+        // 无底色、无外圈：只画小号麦克风图标
         val x = mic.centerX()
         val y = mic.centerY()
-        stroke(color, 2.6f)
+        stroke(color, 2.4f)
         if (phase == "connecting") paint.alpha = 140
-        canvas.drawRoundRect(x - 5f, y - 12f, x + 5f, y + 4f, 5f, 5f, paint)
-        canvas.drawArc(x - 11f, y - 10f, x + 11f, y + 10f, 0f, 180f, false, paint)
-        canvas.drawLine(x, y + 10f, x, y + 15f, paint)
-        if (phase == "error") canvas.drawLine(x - 14f, y - 13f, x + 14f, y + 13f, paint)
+        canvas.drawRoundRect(x - 4.2f, y - 10.5f, x + 4.2f, y + 3.5f, 4.2f, 4.2f, paint)
+        canvas.drawArc(x - 9.5f, y - 8.5f, x + 9.5f, y + 9.5f, 0f, 180f, false, paint)
+        canvas.drawLine(x, y + 9.5f, x, y + 13f, paint)
+        if (phase == "error") canvas.drawLine(x - 12f, y - 11f, x + 12f, y + 11f, paint)
     }
 
     private fun drawResponse(canvas: Canvas) {
