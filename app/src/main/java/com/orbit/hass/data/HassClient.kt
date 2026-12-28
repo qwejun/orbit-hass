@@ -115,6 +115,30 @@ class HassClient(rawBaseUrl: String, val token: String, val insecureTls: Boolean
         }
     }
 
+    /** 下载二进制资源（如 /api/image_proxy/<entity_id> 的地图 PNG）。 */
+    fun getBytes(path: String): ApiResult<ByteArray> {
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                when {
+                    resp.code == 401 -> ApiResult(false, error = "令牌无效", code = 401)
+                    resp.isSuccessful -> {
+                        val bytes = resp.body?.bytes()
+                        if (bytes == null || bytes.isEmpty()) ApiResult(false, error = "空响应")
+                        else ApiResult(true, value = bytes)
+                    }
+                    else -> ApiResult(false, error = "HTTP ${resp.code}", code = resp.code)
+                }
+            }
+        } catch (e: Exception) {
+            ApiResult(false, error = friendlyIo(e))
+        }
+    }
+
     fun callService(domain: String, service: String, data: Map<String, Any?>): ApiResult<Unit> {
         val req = Request.Builder()
             .url("$baseUrl/api/services/$domain/$service")

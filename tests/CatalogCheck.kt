@@ -298,7 +298,12 @@ fun main() {
         pst("binary_sensor.p10_pro_dock_dirty_water_box", "off"),
         pst("binary_sensor.p10_pro_dock_cleaning_fluid", "off"),
         pst("select.${vp}_cleaning_mode", "smart_mode"),
-        pst("select.${vp}_mop_intensity", "smart_mode")
+        pst("select.${vp}_mop_intensity", "smart_mode"),
+        pst("image.${vp}_map_0", "2026-12-28T06:00:00+00:00", """{"friendly_name":"P10 Pro Map"}"""),
+        pst("button.${vp}_sao_di", "2026-12-28T05:00:00+00:00", """{"friendly_name":"全屋清扫"}"""),
+        pst("button.${vp}_xi_tuo_bu", "2026-12-28T05:00:00+00:00", """{"friendly_name":"洗拖布"}"""),
+        pst("button.${vp}_ji_chen", "unavailable", """{"friendly_name":""}"""),
+        pst("button.${vp}_qiang_li", "2026-12-28T05:00:00+00:00", """{"friendly_name":"P10 Pro 强力清扫"}""")
     ).associateBy { it.entityId }
     val vd = VacuumInfo.find(vacuumStates)!!
     check(vd.entityId == "vacuum.$vp" && vd.prefix == vp && vd.name == "P10 Pro")
@@ -311,6 +316,9 @@ fun main() {
     check(vd.warning == "清水箱缺水" && !vd.warningCritical)
     check(vd.tanks.map { it.label } == listOf("清水", "脏水", "清洁液") && vd.tanks.map { it.on } == listOf(true, false, false))
     check(vd.consumable == "边刷需更换")
+    check(vd.mapEntity == "image.${vp}_map_0")
+    check(vd.programs.map { it.name } == listOf("ji chen", "强力清扫", "全屋清扫", "洗拖布"))
+    check(vd.programs.map { it.entityId } == listOf("button.${vp}_ji_chen", "button.${vp}_qiang_li", "button.${vp}_sao_di", "button.${vp}_xi_tuo_bu"))
     // 清扫中：环上显示进度，模式行保留；拖地中与暂停、回充
     val cleaningStates = vacuumStates + ("vacuum.$vp" to pst("vacuum.$vp", "cleaning", """{"friendly_name":"P10 Pro","fan_speed":"turbo","fan_speed_list":["quiet","balanced","turbo","max","max_plus","off","smart_mode","custom"]}""")) +
         ("sensor.${vp}_status" to pst("sensor.${vp}_status", "cleaning")) +
@@ -342,5 +350,5 @@ fun main() {
     // 扫地机页是可读写的第 9 种页面，且不进默认表盘
     val vpg = DialPage.read(JsonParser.parseString("""[{"kind":"vacuum"},{"kind":"clock"}]"""))
     check(vpg != null && vpg[0].code == 8 && vpg[1].code == 5)
-    println("PASS: vacuum snapshot, battery, progress, room/area/time, fan, dock tanks, warning, consumable, offline")
+    println("PASS: vacuum snapshot, battery, progress, room/area/time, fan, dock tanks, warning, consumable, offline, map entity, programs")
 }

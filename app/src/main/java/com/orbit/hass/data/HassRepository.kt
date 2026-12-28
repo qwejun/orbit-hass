@@ -22,6 +22,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ConnKind { NOT_CONFIGURED, CONNECTING, CONNECTED, AUTH_FAILED, OFFLINE }
@@ -54,6 +55,14 @@ class HassRepository(context: Context) {
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events
+
+    // 扫地机地图帧缓存：按 entityId 保存“最近一次成功的 HA image 状态戳 + PNG 字节”
+    private data class MapFrame(val stamp: String, val bytes: ByteArray)
+    private val mapFrames = ConcurrentHashMap<String, MapFrame>()
+    private val mapBusy = ConcurrentHashMap<String, String>()
+    private val mapFailedAt = ConcurrentHashMap<String, Long>()
+    private val _mapVersion = MutableStateFlow(0)
+    val mapVersion: StateFlow<Int> = _mapVersion
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val subId = AtomicInteger(1)
@@ -369,6 +378,48 @@ class HassRepository(context: Context) {
         reconnectJob = scope.launch {
             delay(backoff)
             if (running) connectNow()
+        }
+    }
+
+    /** 与当前 image 实体状态戳匹配的已缓存地图字节；没有则返回 null。 */
+    fun mapFrame(entityId: String, stamp: String): ByteArray? {
+        val f = mapFrames[entityId] ?: return null
+        return if (f.stamp == stamp) f.bytes else null
+    }
+
+    /** 请求拉取一张新地图（同一 entityId+戳只飞一次；失败后 5 秒内不重试）。 */
+    fun requestMap(entityId: String, stamp: String) {
+        if (stamp.isBlank()) return
+        if (connection.value.kind != ConnKind.CONNECTED) return
+        val cached = mapFrames[entityId]
+        if (cached != null && cached.stamp == stamp) return
+        if (mapBusy.putIfAbsent(entityId, stamp) != null) return
+        val now = System.currentTimeMillis()
+        val failed = mapFailedAt[entityId] ?: 0L
+        if (now - failed < 5000L) {
+            mapBusy.remove(entityId, stamp)
+            return
+        }
+        val session = ws
+        if (session == null) {
+            mapBusy.remove(entityId, stamp)
+            return
+        }
+        scope.launch {
+            try {
+                val c = buildClient() ?: return@launch
+                val res = c.getBytes("/api/image_proxy/$entityId")
+                if (session !== ws) return@launch
+                if (res.ok && res.value != null) {
+                    mapFrames[entityId] = MapFrame(stamp, res.value)
+                    mapFailedAt.remove(entityId)
+                    _mapVersion.update { it + 1 }
+                } else if (!res.ok) {
+                    mapFailedAt[entityId] = System.currentTimeMillis()
+                }
+            } finally {
+                mapBusy.remove(entityId, stamp)
+            }
         }
     }
 

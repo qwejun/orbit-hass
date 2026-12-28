@@ -137,6 +137,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
                 launch { repo.rooms.collect { dial.invalidate(); library.refresh() } }
                 launch { repo.states.collect { dial.onPrinterStates(it, canAutoJump()); dial.onVacuumStates(it, canAutoJump()); dial.invalidate(); library.refresh() } }
                 launch { repo.connection.collect { syncVoice(); dial.invalidate(); library.refresh() } }
+                launch { repo.mapVersion.collect { dial.invalidate() } }
                 launch { repo.bindings.collect { overlay.refreshQuick(); dial.invalidate(); library.refresh() } }
                 launch {
                     repo.events.collect {

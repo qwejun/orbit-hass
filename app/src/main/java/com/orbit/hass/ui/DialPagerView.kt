@@ -4,11 +4,14 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -200,6 +203,13 @@ class DialPagerView @JvmOverloads constructor(
     private var lightsT = 0f
     private var lightsAnim: ValueAnimator? = null
 
+    // 扫地机页：仪表/地图视图与一键程序面板（仅运行期状态）
+    private var vacMapMode = false
+    private var vacMapBitmap: Bitmap? = null
+    private var vacMapKey: String? = null
+    private var vacProgramsOpen = false
+    private var vacProgramsPage = 0
+
     // 温控页：当前选中的空调/水暖毯在 climateItems() 里的下标
     private var climateIndex = 0
 
@@ -256,7 +266,10 @@ class DialPagerView @JvmOverloads constructor(
     fun setPage(target: Int, animate: Boolean = true) {
         val t = floorMod(target, pageCount)
         if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
-        if (t != pageIndex) collapseLightsImmediate()
+        if (t != pageIndex) {
+            collapseLightsImmediate()
+            vacProgramsOpen = false
+        }
         val from = offset
         var to = t.toFloat()
         val diff = to - from
@@ -300,6 +313,7 @@ class DialPagerView @JvmOverloads constructor(
 
     fun enterStandby() {
         dismissPicker()
+        vacProgramsOpen = false
         resetTouch()
         collapseLightsImmediate()
         setPage(startIndex, false)
@@ -310,6 +324,7 @@ class DialPagerView @JvmOverloads constructor(
 
     fun handleBack(): Boolean {
         if (picker != null) { dismissPicker(); return true }
+        if (vacProgramsOpen) { vacProgramsOpen = false; invalidate(); return true }
         if (lightsExpanded) {
             setLightsExpanded(false)
             return true
@@ -2369,9 +2384,20 @@ class DialPagerView @JvmOverloads constructor(
         // 动效时钟（秒）：只在扫地机页可见时由 printerTick 驱动
         val t = (SystemClock.uptimeMillis() % 100_000_000L) / 1000f
 
-        // 顶部：名称；右上角电量
+        val pageCollect = collect && !vacProgramsOpen
+
+        // 顶部：左上「一键」程序入口；名称；右上角电量
+        drawVacPill(
+            canvas, cx - dm(147f), cy - dm(250f), "一键",
+            enabled = can && v.programs.isNotEmpty(), active = vacProgramsOpen,
+            collect = pageCollect, out = out
+        ) {
+            vacProgramsOpen = true
+            vacProgramsPage = 0
+            invalidate()
+        }
         setText(dm(17f), C.LABEL, 0.10f)
-        drawCentered(canvas, "${v.name} · 扫地机", cx, cy - dm(250f), dm(205f))
+        drawCentered(canvas, "${v.name} · 扫地机", cx, cy - dm(250f), dm(182f))
         drawVacuumBattery(canvas, cx + dm(142f), cy - dm(250f), v.battery, v.charging, v.offline)
 
         // 四角动作：清扫/暂停、回坞、找机、风机档位
@@ -2384,7 +2410,7 @@ class DialPagerView @JvmOverloads constructor(
         drawVacBtn(
             canvas, "vacStart", bxL, byT, startColor, startLabel,
             iconRes = if (v.cleaning) R.drawable.ic_pause else R.drawable.ic_play,
-            active = v.cleaning || v.paused, enabled = can, collect = collect, out = out
+            active = v.cleaning || v.paused, enabled = can, collect = pageCollect, out = out
         ) {
             when {
                 v.cleaning -> repo.callService("vacuum", "pause", v.entityId)
@@ -2395,29 +2421,33 @@ class DialPagerView @JvmOverloads constructor(
         drawVacBtn(
             canvas, "vacDock", bxR, byT, C.ACCENT, "回坞",
             iconRes = R.drawable.ic_home, active = v.returning, enabled = can && !docked,
-            collect = collect, out = out
+            collect = pageCollect, out = out
         ) {
             repo.callService("vacuum", "return_to_base", v.entityId)
         }
         drawVacBtn(
             canvas, "vacLocate", bxL, byB, C.ACCENT, "找机",
-            glyph = "locate", active = false, enabled = can, collect = collect, out = out
+            glyph = "locate", active = false, enabled = can, collect = pageCollect, out = out
         ) {
             repo.callService("vacuum", "locate", v.entityId)
         }
         drawVacBtn(
             canvas, "vacFan", bxR, byB, C.ACCENT, "档位 ${v.fan}",
             iconRes = R.drawable.ic_fan, active = false, enabled = can && v.fanList.size > 1,
-            collect = collect, out = out
+            collect = pageCollect, out = out
         ) {
             val i = v.fanList.indexOfFirst { it.equals(v.fanRaw, true) }
             val next = v.fanList[(i + 1) % v.fanList.size]
             repo.callService("vacuum", "set_fan_speed", v.entityId, mapOf("fan_speed" to next))
         }
 
-        // 进度环（与打印机页同一套 HUD 视觉）：清扫/暂停/回充显示清扫进度，停靠/空闲显示电量
+        // 中央区域：仪表 HUD 环 或 地图（点中央切换）
         val rcY = cy - dm(18f)
         val R = dm(142f)
+        val showMap = vacMapMode && v.mapEntity != null
+        if (showMap) {
+            drawVacMap(canvas, v, states, rcY, R, accent, t)
+        } else {
         val segRect = RectF(cx - R, rcY - R, cx + R, rcY + R)
         val value = v.gauge.coerceIn(0, 100)
         val showValue = !v.offline && (v.showProgress || v.battery != null)
@@ -2581,6 +2611,19 @@ class DialPagerView @JvmOverloads constructor(
             drawCentered(canvas, sub, cx, rcY + dm(82f), dm(226f))
         }
 
+        }
+        if (v.mapEntity != null) {
+            val hint = if (showMap) "轻点地图切回仪表" else "轻点圆环切换地图"
+            setText(dm(12.5f), C.TEXT3, 0.08f)
+            drawCentered(canvas, hint, cx, cy + dm(156f), dm(200f))
+        }
+        if (pageCollect && v.mapEntity != null) {
+            out.add(Hit("vacMapToggle", cx, rcY, dm(102f), dm(102f)) {
+                vacMapMode = !vacMapMode
+                invalidate()
+            })
+        }
+
         // 模式 / 告警行
         val lineA = when {
             v.offline -> "扫地机离线"
@@ -2654,8 +2697,226 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
+        if (vacProgramsOpen && page == 8) drawVacPrograms(canvas, v, accent, collect, out)
+
         // 扫地机页动效（刻度光波、进度流光、指针呼吸）约 30fps；离开本页后下一拍自然停止
         handler.postDelayed(printerTick, 33L)
+    }
+
+    /** 顶部小胶囊入口（一键程序）。 */
+    private fun drawVacPill(
+        canvas: Canvas, x: Float, y: Float, label: String,
+        enabled: Boolean, active: Boolean, collect: Boolean, out: MutableList<Hit>,
+        action: () -> Unit
+    ) {
+        val w = dm(58f)
+        val h = dm(27f)
+        val rect = RectF(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f)
+        fill.shader = null
+        fill.style = Paint.Style.FILL
+        fill.color = if (active && enabled) argb(0.16f, C.ACCENT2) else 0x0DFFFFFF
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeWidth = dm(1.1f)
+        stroke.color = when {
+            !enabled -> 0x12FFFFFF
+            active -> argb(0.8f, C.ACCENT2)
+            else -> 0x33FFFFFF
+        }
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, stroke)
+        setText(dm(13.5f), if (enabled) (if (active) C.ACCENT2 else 0xFFC3D0DD.toInt()) else 0x66FFFFFF, 0.08f, 1)
+        textPaint.textAlign = Paint.Align.CENTER
+        val fm = textPaint.fontMetrics
+        canvas.drawText(label, x, y - (fm.ascent + fm.descent) / 2f, textPaint)
+        if (collect && enabled) out.add(Hit("vacPrograms", x, y, dm(36f), dm(22f), action))
+    }
+
+    /** 地图视图：圆形裁剪绘制 HA image_proxy 拉回来的地图帧 + 外圈进度弧。 */
+    private fun drawVacMap(canvas: Canvas, v: VacuumInfo, states: Map<String, HassState>, rcY: Float, R: Float, accent: Int, t: Float) {
+        val entity = v.mapEntity ?: return
+        val stamp = states[entity]?.state?.trim().orEmpty().ifBlank { "default" }
+        repo.requestMap(entity, stamp)
+        val key = "$entity@$stamp"
+        if (vacMapKey != key) {
+            val bytes = repo.mapFrame(entity, stamp)
+            if (bytes != null) {
+                val bmp = try {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } catch (e: Exception) {
+                    null
+                }
+                if (bmp != null) {
+                    vacMapBitmap = bmp
+                    vacMapKey = key
+                }
+            }
+        }
+        val bmp = vacMapBitmap
+        // 底圆
+        fill.shader = null
+        fill.style = Paint.Style.FILL
+        fill.color = 0xFF0A1018.toInt()
+        canvas.drawCircle(cx, rcY, R, fill)
+        if (bmp != null) {
+            val clip = Path()
+            clip.addCircle(cx, rcY, R - dm(1f), Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clip)
+            val w = bmp.width.toFloat()
+            val h = bmp.height.toFloat()
+            val side = min(w, h)
+            val src = Rect(((w - side) / 2f).toInt(), ((h - side) / 2f).toInt(), ((w + side) / 2f).toInt(), ((h + side) / 2f).toInt())
+            val inset = dm(7f)
+            val dst = RectF(cx - R + inset, rcY - R + inset, cx + R - inset, rcY + R - inset)
+            fill.style = Paint.Style.FILL
+            fill.shader = null
+            fill.isFilterBitmap = true
+            fill.alpha = 242
+            canvas.drawBitmap(bmp, src, dst, fill)
+            fill.alpha = 255
+            fill.isFilterBitmap = false
+            canvas.restore()
+        } else {
+            setText(dm(16f), C.TEXT2, 0.08f)
+            drawCentered(canvas, if (v.offline) "扫地机离线" else "地图加载中…", cx, rcY + dm(2f), dm(200f))
+            setText(dm(12.5f), C.TEXT3, 0.05f)
+            drawCentered(canvas, "来自 ${entity.removePrefix("image.")}", cx, rcY + dm(28f), dm(210f))
+        }
+        // 圆环边框 + 外圈细环 + 进度弧
+        val rOut = R + dm(14f)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = dm(1.2f)
+        stroke.color = 0x1FFFFFFF
+        canvas.drawCircle(cx, rcY, rOut, stroke)
+        stroke.strokeWidth = dm(1.6f)
+        stroke.color = argb(0.35f, accent)
+        canvas.drawCircle(cx, rcY, R, stroke)
+        val value = v.gauge.coerceIn(0, 100)
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dm(4.2f)
+        stroke.color = 0x1FFFFFFF
+        val arcRect = RectF(cx - rOut, rcY - rOut, cx + rOut, rcY + rOut)
+        canvas.drawArc(arcRect, -90f, 360f, false, stroke)
+        if (!v.offline && value > 0) {
+            stroke.color = argb(0.88f, accent)
+            canvas.drawArc(arcRect, -90f, if (value >= 100) 359.9f else 360f * value / 100f, false, stroke)
+            val a = Math.toRadians((-90f + 360f * value / 100f).toDouble())
+            val pulse = 0.5f + 0.5f * sin(t * 2.4f)
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            fill.color = argb(0.30f + 0.25f * pulse, accent)
+            canvas.drawCircle(cx + rOut * cos(a).toFloat(), rcY + rOut * sin(a).toFloat(), dm(11f), fill)
+            fill.color = accent
+            canvas.drawCircle(cx + rOut * cos(a).toFloat(), rcY + rOut * sin(a).toFloat(), dm(5f), fill)
+            fill.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(cx + rOut * cos(a).toFloat(), rcY + rOut * sin(a).toFloat(), dm(2.2f), fill)
+        }
+    }
+
+    /** 一键程序面板：按 HA button.* 动态生成，每页最多 5 个圆钮。 */
+    private fun drawVacPrograms(canvas: Canvas, v: VacuumInfo, accent: Int, collect: Boolean, out: MutableList<Hit>) {
+        fill.shader = null
+        fill.style = Paint.Style.FILL
+        fill.color = 0xFF070A0E.toInt()
+        canvas.drawRect(0f, 0f, cx * 2f, cy * 2f, fill)
+        fill.shader = RadialGradient(
+            cx, cy, dm(310f),
+            intArrayOf(argb(0.14f, accent), 0x00000000), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, dm(310f), fill)
+        fill.shader = null
+
+        val pages = v.programs.chunked(5)
+        vacProgramsPage = vacProgramsPage.coerceIn(0, maxOf(0, pages.size - 1))
+        val items = pages.getOrNull(vacProgramsPage).orEmpty()
+        val can = repo.connection.value.kind == ConnKind.CONNECTED && !v.offline
+
+        setText(dm(19f), C.LABEL, 0.12f)
+        drawCentered(canvas, "${v.name} · 一键程序", cx, cy - dm(244f), dm(300f))
+
+        val n = items.size
+        for (i in items.indices) {
+            val prog = items[i]
+            val deg = if (n <= 1) -90f else (i - (n - 1) / 2f) * 72f - 90f
+            val rad = Math.toRadians(deg.toDouble())
+            val bx = cx + dm(146f) * cos(rad).toFloat()
+            val by = cy + dm(146f) * sin(rad).toFloat()
+            val key = "vacProg:${prog.entityId}"
+            val radius = dm(50f)
+            val rr = if (pressedKey == key) radius * 0.94f else radius
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            fill.color = if (can) 0x12FFFFFF else 0x0AFFFFFF
+            canvas.drawCircle(bx, by, rr, fill)
+            stroke.shader = null
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeWidth = dm(1.5f)
+            stroke.color = if (can) argb(0.55f, accent) else 0x1FFFFFFF
+            canvas.drawCircle(bx, by, rr, stroke)
+            val fg = if (can) 0xFFDCE7F2.toInt() else 0x66FFFFFF
+            val iconRes = when {
+                prog.name.contains("洗") || prog.name.contains("拖") -> R.drawable.ic_dry
+                prog.name.contains("集尘") -> R.drawable.ic_fan
+                prog.name.contains("回") || prog.name.contains("充") -> R.drawable.ic_home
+                else -> R.drawable.ic_play
+            }
+            val d = icon(iconRes)
+            if (d != null) {
+                DrawableCompat.setTint(d, if (can) accent else fg)
+                val isz = dm(28f).roundToInt()
+                val top = (by - dm(27f) - isz / 2f).roundToInt()
+                d.setBounds((bx - isz / 2f).roundToInt(), top, (bx + isz / 2f).roundToInt(), top + isz)
+                d.draw(canvas)
+            }
+            setText(dm(if (prog.name.length > 4) 11.5f else 13f), fg, 0.02f, 1)
+            drawCentered(canvas, prog.name, bx, by + dm(24f), dm(94f))
+            if (collect && can) out.add(Hit(key, bx, by, radius * 1.15f, radius * 1.15f) {
+                vacProgramsOpen = false
+                repo.callService("button", "press", prog.entityId)
+                invalidate()
+            })
+        }
+
+        // 中央「完成」
+        val cr = dm(44f)
+        val crr = if (pressedKey == "vacProgsClose") cr * 0.94f else cr
+        fill.shader = RadialGradient(cx, cy, crr * 1.5f, intArrayOf(argb(0.22f, accent), 0x00000000), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawCircle(cx, cy, crr * 1.5f, fill)
+        fill.shader = null
+        fill.color = 0x1A3BA7FF
+        canvas.drawCircle(cx, cy, crr, fill)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeWidth = dm(1.4f)
+        stroke.color = argb(0.7f, accent)
+        canvas.drawCircle(cx, cy, crr, stroke)
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dm(2.6f)
+        stroke.color = C.ACCENT2
+        canvas.drawLine(cx - dm(12f), cy - dm(6f), cx - dm(3f), cy + dm(3f), stroke)
+        canvas.drawLine(cx - dm(3f), cy + dm(3f), cx + dm(13f), cy - dm(13f), stroke)
+        setText(dm(15f), C.TEXT, 0.06f, 1)
+        drawCentered(canvas, "完成", cx, cy + dm(22f), dm(70f))
+        if (collect) out.add(Hit("vacProgsClose", cx, cy, cr * 1.15f, cr * 1.15f) {
+            vacProgramsOpen = false
+            invalidate()
+        })
+
+        if (pages.size > 1) {
+            setText(dm(13.5f), C.TEXT2, 0.05f)
+            drawCentered(canvas, "${vacProgramsPage + 1} / ${pages.size} · 轻点翻页", cx, cy + dm(226f), dm(220f))
+            if (collect) out.add(Hit("vacProgsPage", cx, cy + dm(226f), dm(96f), dm(18f)) {
+                vacProgramsPage = (vacProgramsPage + 1) % pages.size
+                invalidate()
+            })
+        }
+        if (collect) out.add(Hit("vacProgsBackdrop", cx, cy, dm(430f), dm(430f)) {
+            vacProgramsOpen = false
+            invalidate()
+        })
     }
 
     // -------------------------------------------------------------- overlays
@@ -2728,9 +2989,14 @@ class DialPagerView @JvmOverloads constructor(
             else -> "环境 · $connText"
         }
         val title = pages[pageIndex].title
-        drawChip(canvas, dotColor, if (title.isBlank() || page == 0 || page == 6) chipText else "$title · $connText", collect, out)
-        if (pageCount > 1) drawDots(canvas, collect, out)
-        if (collect) {
+        // 一键程序面板打开时，底层页面的胶囊/页点/中心都不画也不收点击，避免穿透
+        val covered = page == 8 && vacProgramsOpen
+        val interactive = collect && !covered
+        if (!covered) {
+            drawChip(canvas, dotColor, if (title.isBlank() || page == 0 || page == 6) chipText else "$title · $connText", interactive, out)
+            if (pageCount > 1) drawDots(canvas, interactive, out)
+        }
+        if (interactive) {
             if (animator == null) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
                 if (page == 6) listener?.onDevices(pages[pageIndex].entity)
                 if (page == 0) listener?.onDevices()

@@ -5,6 +5,9 @@ import kotlin.math.roundToInt
 /** One dock tank indicator: label plus whether the sensor reports it present. */
 data class VacuumTank(val label: String, val on: Boolean, val color: Int)
 
+/** One HA `button.*` one-key routine (stateless action, e.g. 全屋清扫 / 洗拖布). */
+data class VacuumProgram(val entityId: String, val name: String)
+
 /**
  * Read-only snapshot of a robot vacuum (Roborock P10 Pro on this HA, any `vacuum.*` in general).
  * Entity prefix comes from the vacuum entity's object_id; every extra sensor/select is optional.
@@ -34,7 +37,9 @@ data class VacuumInfo(
     val warning: String?,
     val warningCritical: Boolean,
     val tanks: List<VacuumTank>,
-    val consumable: String?
+    val consumable: String?,
+    val mapEntity: String? = null,
+    val programs: List<VacuumProgram> = emptyList()
 ) {
     /** 环上数值：清扫/暂停/回充看清扫进度，停靠/空闲看电量。 */
     val gauge: Int get() = if (showProgress) progress else (battery ?: 0)
@@ -190,6 +195,24 @@ data class VacuumInfo(
 
             val name = vac.friendlyName.trim().ifEmpty { prefix }
 
+            // 地图：HA image 实体（石头集成一般为 image.<prefix>_map_0）
+            val mapEntity = states.keys
+                .filter { it.startsWith("image.${prefix}_map") }
+                .sortedWith(compareBy({ it != "image.${prefix}_map_0" }, { it }))
+                .firstOrNull()
+
+            // 一键程序：同前缀的 button.*，显示名取 friendly_name
+            val programs = states.values
+                .filter { it.domain == "button" && it.objectId.startsWith("${prefix}_") }
+                .sortedBy { it.entityId }
+                .map { b ->
+                    val fallback = b.objectId.removePrefix("${prefix}_").replace('_', ' ')
+                    val shown = b.friendlyName.trim()
+                    // 石头等集成会给一键程序加机型前缀（如 "P10 Pro 强力清扫"），面板上只留程序名
+                    val short = shown.removePrefix("$name ").removePrefix("$name·").trim()
+                    VacuumProgram(b.entityId, short.ifEmpty { shown.ifEmpty { fallback } })
+                }
+
             return VacuumInfo(
                 entityId = vac.entityId, prefix = prefix, name = name,
                 state = raw, statusText = statusText, offline = offline,
@@ -199,7 +222,8 @@ data class VacuumInfo(
                 room = room, area = area, cleanTime = cleanTime,
                 fanRaw = fanRaw, fan = fan, fanList = fanList, modeText = modeText,
                 warning = warning, warningCritical = critical,
-                tanks = tanks, consumable = consumable
+                tanks = tanks, consumable = consumable,
+                mapEntity = mapEntity, programs = programs
             )
         }
 
