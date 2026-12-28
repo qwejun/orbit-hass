@@ -1,8 +1,12 @@
 # 版本记录（Changelog）
 
-记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.6 开发版（versionCode 40）**。
+记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.7 开发版（versionCode 41）**。
 
 当前任务与验收证据见 [开发进度与交接](PROGRESS.md)。下文记录各版实现，历史状态以对应版本为准。
+
+## 1.9.7 开发版
+
+- 内置 ISRG Root X1 根证书（`OrbitTrust`）：Android 5.1 系统证书库没有该根证书，导致 Let's Encrypt 签发的 HTTPS/WSS（如 `https://hiwbj.cn:8181` 反向代理）严格校验失败。REST、WebSocket 与 TTS 音频下载统一改用「系统 CA + ISRG Root X1」的组合信任管理器；主机名与证书链校验保持严格，不跳过校验。详见 [验收单](DEVICE-1.9.7.md)。
 
 ## 1.9.6 开发版
 

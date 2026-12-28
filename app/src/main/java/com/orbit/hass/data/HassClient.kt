@@ -193,8 +193,10 @@ class HassClient(rawBaseUrl: String, val token: String, val insecureTls: Boolean
         }
 
         // Strict client: used for http:// and for https:// with a publicly trusted certificate.
+        // OrbitTrust adds the bundled ISRG Root X1 so Let's Encrypt endpoints work on Android 5.1.
         private val strictHttp: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .sslSocketFactory(OrbitTrust.socketFactory, OrbitTrust.trustManager)
                 .connectTimeout(6, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)

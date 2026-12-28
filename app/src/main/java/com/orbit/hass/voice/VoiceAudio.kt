@@ -217,7 +217,9 @@ class VoiceAudio(private val context: Context) {
         private const val SAMPLES = RATE / 20 // 50 ms, 1600 bytes
         private const val MAX_BYTES = 4 * 1024 * 1024
         private val http by lazy {
-            OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            OkHttpClient.Builder()
+                .sslSocketFactory(com.orbit.hass.data.OrbitTrust.socketFactory, com.orbit.hass.data.OrbitTrust.trustManager)
+                .followRedirects(false).followSslRedirects(false)
                 .connectTimeout(5, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
         }
 
