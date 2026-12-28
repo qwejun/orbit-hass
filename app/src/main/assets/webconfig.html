@@ -359,7 +359,8 @@
               <label class="check" for="standbyWeather"><input type="checkbox" id="standbyWeather" checked> 天气</label>
               <select id="weatherEntity" aria-label="天气实体" disabled></select>
             </div>
-            <p class="hint">天气来自 HA 天气集成（如 Met.no、OpenWeatherMap）。留空自动用第一个可用天气实体；没有天气实体时自动隐藏。</p>
+            <div class="slot"><label for="weatherBackup">备用天气实体</label><select id="weatherBackup" disabled></select></div>
+            <p class="hint">天气来自 HA 天气集成（如彩云天气、中国天气网 tianqi）。主实体留空取第一个可用天气实体；主实体不可用（例如彩云 API 失效）时切到备用，备用留空则自动取其他可用天气实体；全部不可用时隐藏。</p>
             <div class="switch-row">
               <label class="check" for="standbyIndoor"><input type="checkbox" id="standbyIndoor" checked> 室内温湿度</label>
             </div>
@@ -431,7 +432,7 @@
   }
 
   function setProbeUi(enabled) {
-    var ids = ['light0','light1','light2','light3','climate','climate1','climate2','climate3','blanket0','blanket1','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor','weatherEntity','standbyWeather','standbyIndoor'];
+    var ids = ['light0','light1','light2','light3','climate','climate1','climate2','climate3','blanket0','blanket1','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor','weatherEntity','weatherBackup','standbyWeather','standbyIndoor'];
     ids.forEach(function (id) { el(id).disabled = !enabled; });
     el('finish').disabled = el('btnSave').disabled = !enabled;
     el('studio').hidden = el('library').hidden = !enabled;
@@ -464,8 +465,8 @@
   var tempSkip=['室外','outdoor','排气','排风','管温','pipe','热床','喷嘴','喷头','nozzle','bed','仓','chamber','模块','module','打印机','露点','dew','空调'];
   var humSkip=['室外','outdoor','排气','管','pipe','仓','chamber','打印机','ams'];
 
-  // 天气下拉：空值 = 自动取第一个可用天气实体。
-  function fillWeather(sel, current) {
+  // 天气下拉：空值 = 自动。主实体留空取第一个可用天气实体，备用留空取其他可用天气实体。
+  function fillWeather(sel, current, autoLabel) {
     sel.innerHTML = '';
     var fill = function (value, text) {
       var op = document.createElement('option');
@@ -473,7 +474,7 @@
       op.textContent = text;
       sel.appendChild(op);
     };
-    fill('', '自动（第一个天气实体）');
+    fill('', autoLabel || '自动（第一个天气实体）');
     var seen = false;
     if (state.probe && state.probe.states) {
       var list = state.probe.states.filter(function (s) { return s.domain === 'weather'; });
@@ -665,12 +666,22 @@
     var list = (state.probe.states || []).filter(function (s) {
       return s.domain === 'weather' && s.state && s.state !== 'unknown' && s.state !== 'unavailable';
     });
-    var s = null;
-    if (b.weatherEntity) {
-      if (b.weatherEntity.indexOf('weather.') !== 0) return '';
-      s = list.filter(function (x) { return x.entityId === b.weatherEntity; })[0] || null;
-    } else {
-      s = list.slice().sort(function (x, y) { return x.entityId < y.entityId ? -1 : 1; })[0] || null;
+    var byId = function (id) {
+      if (!id || id.indexOf('weather.') !== 0) return null;
+      return list.filter(function (x) { return x.entityId === id; })[0] || null;
+    };
+    var first = function (exclude) {
+      return list.filter(function (x) { return x.entityId !== exclude; })
+        .sort(function (x, y) { return x.entityId < y.entityId ? -1 : 1; })[0] || null;
+    };
+    var s = b.weatherEntity ? byId(b.weatherEntity) : first(null);
+    if (!s) {
+      // 与圆屏 StandbyInfo 同逻辑：主实体不可用时显式备用优先，未指定则自动取其他可用天气实体
+      if (b.weatherBackupEntity) {
+        s = b.weatherBackupEntity === b.weatherEntity ? null : byId(b.weatherBackupEntity);
+      } else {
+        s = first(b.weatherEntity);
+      }
     }
     if (!s) return '';
     var t = typeof s.temperature === 'number' ? Math.round(s.temperature) + '° ' : '';
@@ -1028,6 +1039,7 @@
     el('standbyWeather').checked = b.standbyWeather !== false;
     el('standbyIndoor').checked = b.standbyIndoor !== false;
     fillWeather(el('weatherEntity'), b.weatherEntity || '');
+    fillWeather(el('weatherBackup'), b.weatherBackupEntity || '', '自动（其他可用天气实体）');
     aliases = Object.assign(Object.create(null), b.aliases || {});
     home = Array.isArray(b.home) ? b.home.slice(0,4) : null;
     position = -1;
@@ -1095,6 +1107,7 @@
       standbyWeather: !!el('standbyWeather').checked,
       standbyIndoor: !!el('standbyIndoor').checked,
       weatherEntity: v('weatherEntity'),
+      weatherBackupEntity: v('weatherBackup'),
       roomName: (el('room').value || '').trim() || '客厅',
       lights: [v('light0'), v('light1'), v('light2'), v('light3')],
       climates: [v('climate'),v('climate1'),v('climate2'),v('climate3')].concat(extraClimate),

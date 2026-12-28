@@ -3,9 +3,9 @@
 独立 Android 应用（包名 `com.orbit.hass`，与 MIRA 无关），面向 **800×800 圆形触摸屏**（MAGNEO C110001，Android 5.1）。
 原生 Canvas 绘制可排序的设备表盘、系统页与独立待机时钟。直连 Home Assistant REST + WebSocket，不嵌 WebView，不依赖 HACS / Marketplace。
 
-**1.8.0 开发版 · versionCode 30**　[项目进度与待办](docs/PROGRESS.md) · [测试包与真机反馈](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [语音交互模拟](docs/Orbit-1.7.0-voice-demo.html)
+**1.8.1 开发版 · versionCode 31**　[项目进度与待办](docs/PROGRESS.md) · [测试包与真机反馈](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [语音交互模拟](docs/Orbit-1.7.0-voice-demo.html)
 
-已完成本地编译与模拟回归。本版在待机时钟页加入天气与室内温湿度，可在手机网页开关和选择实体。天气数据来自 HA 的天气集成（如 Met.no、OpenWeatherMap）。
+已完成本地编译与模拟回归。本版在待机时钟页加入天气与室内温湿度（天气支持主/备实体：彩云天气不可用时自动切到 tianqi），可在手机网页开关和选择实体。
 
 - 详细设备与部署说明：[docs/DEVICE.md](docs/DEVICE.md)
 - 完整版本记录：[docs/CHANGELOG.md](docs/CHANGELOG.md)
@@ -25,7 +25,7 @@
 
 空闲后进入的时钟页默认在时间上方显示天气（图标 + 温度 + 中文状况），在日期下方显示室内温湿度，例如「24° 多云」「室内 21° · 46%」。数据全部来自 HA 现有实体状态，不新增服务调用；第一下触摸只回首页。天气或传感器不可用、断网时对应行自动隐藏。
 
-手机网页「时钟待机显示」可分别开关天气和室内温湿度，并选择天气实体与温湿度传感器（留空自动取第一个可用实体，跳过室外机、打印机等读数），网页时钟预览同步显示。天气实体需先在 HA 安装天气集成（设置 → 设备与服务 → 添加集成 → Met.no 或 OpenWeatherMap）。详见 [1.8.0 验收单](docs/DEVICE-1.8.0.md)。
+手机网页「时钟待机显示」可分别开关天气和室内温湿度，并选择天气实体、备用天气实体与温湿度传感器（主实体留空取第一个可用天气实体；主实体不可用时切到备用，备用留空自动取其他可用天气实体；温湿度留空自动取第一个可用传感器并跳过室外机、打印机等读数），网页时钟预览同步显示。天气实体需先在 HA 安装天气集成：国内可用彩云天气（HACS）和 tianqi 中国天气网（`hasscc/tianqi`，自定义存储库添加），主选彩云、备用选 tianqi。详见 [1.8.1 验收单](docs/DEVICE-1.8.1.md) 与 [1.8.0 验收单](docs/DEVICE-1.8.0.md)。
 
 ## 首页与手机配置
 
@@ -196,12 +196,12 @@ orbit-hass-android/
 .\gradlew.bat :app:assembleDebug :app:assembleRelease
 ```
 
-未配置本地签名时，发布产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。请按 [签名和安装步骤](docs/DEVICE-1.7.0.md) 在设备侧处理。不要用调试签名覆盖正式版。1.8.0 验证记录见 [1.8.0 验收单](docs/DEVICE-1.8.0.md)。
+未配置本地签名时，发布产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。请按 [签名和安装步骤](docs/DEVICE-1.7.0.md) 在设备侧处理。不要用调试签名覆盖正式版。1.8.1 验证记录见 [1.8.1 验收单](docs/DEVICE-1.8.1.md)。
 
 ## 验证
 
 - 用 Node.js 运行 `node tests/webconfig.test.cjs`。完整离线检查使用 PowerShell 执行 `./tests/check.ps1`，需要 JDK 17、Gradle 8.2 和项目依赖缓存。独立安装工具链时设置 JAVA_HOME、GRADLE_HOME 和 GRADLE_USER_HOME。
-- [当前进度与回执索引](docs/PROGRESS.md)区分本地模拟结果和真机结论。1.8.0 已完成 Debug、Release 组装和本地检查，未运行完整 lint。
+- [当前进度与回执索引](docs/PROGRESS.md)区分本地模拟结果和真机结论。1.8.1 已完成 Debug、Release 组装和本地检查，未运行完整 lint。
 - 顶部历史截图来自 1.3.5，当前表盘、待机和快捷设置以开发版为准。语音交互模拟需下载单个 HTML 后打开，不使用麦克风。
 
 ---
@@ -230,6 +230,7 @@ orbit-hass-android/
 | 1.6.0 | 28 | 单设备四功能表盘、拖动编辑、独立待机时钟、翻页裁剪和调光 |
 | 1.7.0 | 29 | 圆屏快捷设置、HA 免触唤醒、字幕与可选播报，待真机验收 |
 | 1.8.0 | 30 | 待机时钟页天气与室内温湿度，网页可开关与选择实体 |
+| 1.8.1 | 31 | 待机天气主/备实体切换：彩云不可用自动回退 tianqi |
 
 更细的逐版本说明（含修复原因与实测记录）见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 

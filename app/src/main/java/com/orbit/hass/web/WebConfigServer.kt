@@ -342,6 +342,7 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         o.addProperty("standbyWeather", b.standbyWeather)
         o.addProperty("standbyIndoor", b.standbyIndoor)
         o.addProperty("weatherEntity", b.weatherEntity)
+        o.addProperty("weatherBackupEntity", b.weatherBackupEntity)
         o.add("pages", Gson().toJsonTree(b.pages))
         o.add("home", b.home?.let { slots -> JsonArray().apply { slots.forEach { addNullable(this, it) } } } ?: JsonNull.INSTANCE)
         o.add("aliases", JsonObject().apply { b.aliases.forEach { (id, name) -> addProperty(id, name) } })
@@ -408,6 +409,7 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             standbyWeather = bool("standbyWeather", previous.standbyWeather),
             standbyIndoor = bool("standbyIndoor", previous.standbyIndoor),
             weatherEntity = if (j.has("weatherEntity")) str("weatherEntity")?.takeIf { it.contains('.') } else previous.weatherEntity,
+            weatherBackupEntity = if (j.has("weatherBackupEntity")) str("weatherBackupEntity")?.takeIf { it.contains('.') } else previous.weatherBackupEntity,
             roomName = str("roomName") ?: d.roomName,
             lights = list("lights", 4),
             climate = legacy?.takeIf { l -> climates.none { it == l } && blankets.none { it == l } },

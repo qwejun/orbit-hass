@@ -81,6 +81,7 @@ class SettingsStore(context: Context) {
                 standbyWeather = o.get("standbyWeather")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: true,
                 standbyIndoor = o.get("standbyIndoor")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: true,
                 weatherEntity = str("weatherEntity")?.takeIf { it.contains('.') },
+                weatherBackupEntity = str("weatherBackupEntity")?.takeIf { it.contains('.') },
                 roomName = str("roomName") ?: "客厅",
                 home = EntityBindings.readHome(o.get("home")),
                 aliases = EntityBindings.readAliases(o.get("aliases")),

@@ -34,15 +34,23 @@ object StandbyInfo {
 
     fun weather(states: Map<String, HassState>, b: EntityBindings): Weather? {
         if (!b.standbyWeather) return null
-        val s = if (b.weatherEntity != null) {
-            val id = b.weatherEntity
-            if (!id.startsWith("weather.")) null
-            else states[id]?.takeIf { it.domain == "weather" && usable(it.state) }
-        } else {
-            states.values
-                .filter { it.domain == "weather" && usable(it.state) }
-                .minByOrNull { it.entityId }
-        } ?: return null
+        val usable = states.values
+            .filter { it.domain == "weather" && usable(it.state) }
+            .sortedBy { it.entityId }
+        val primaryId = b.weatherEntity?.takeIf { it.startsWith("weather.") }
+        // 主实体：显式指定时只认它；留空时取第一个可用天气实体
+        var s = when {
+            primaryId != null -> usable.firstOrNull { it.entityId == primaryId }
+            b.weatherEntity == null -> usable.firstOrNull()
+            else -> null
+        }
+        if (s == null) {
+            // 主实体缺失或不可用（如彩云 API 失效）：显式备用优先，未指定则自动换其他可用天气实体
+            val backupId = b.weatherBackupEntity?.takeIf { it.startsWith("weather.") && it != primaryId }
+            s = if (backupId != null) usable.firstOrNull { it.entityId == backupId }
+            else usable.firstOrNull { it.entityId != primaryId }
+        }
+        s ?: return null
         val code = s.state.lowercase(Locale.US)
         val temp = s.attrNumber("temperature")?.let { formatTemp(it) }
         return Weather(code, listOfNotNull(temp, label(code)).joinToString(" "))

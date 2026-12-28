@@ -13,6 +13,8 @@ data class EntityBindings(
     val standbyWeather: Boolean = true,
     val standbyIndoor: Boolean = true,
     val weatherEntity: String? = null,
+    // 主天气不可用时切换到的备用实体；null 表示自动取其他可用天气实体（如彩云挂了用 tianqi）
+    val weatherBackupEntity: String? = null,
     val roomName: String = "客厅",
     val lights: List<String?> = listOf(null, null, null, null),
     val climate: String? = null,

@@ -162,9 +162,29 @@ assert.equal(ctx.standbyIndoorText(extract()),'室内 21° · 45.5%')
 ctx.applyBindings({standbyWeather:false})
 assert.equal(ctx.standbyWeatherText(extract()),'')
 ctx.applyBindings({weatherEntity:'weather.other'})
-assert.equal(ctx.standbyWeatherText(extract()),'')
+assert.equal(ctx.standbyWeatherText(extract()),'24° 多云') // 主实体缺失时自动回退到其他可用天气
 ctx.applyBindings({weatherEntity:'weather.home',standbyWeather:true})
 assert.equal(ctx.standbyWeatherText(extract()),'24° 多云')
+states.splice(states.findIndex(s => s.entityId === 'weather.home'), 1) // 仅保留彩云与 tianqi 两个天气，验证主备切换
+ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:'weather.tianqi'})
+assert.equal(extract().weatherBackupEntity,'weather.tianqi')
+assert.equal(ctx.standbyWeatherText(extract()),'') // 主实体不可用且指定备用也不可用时隐藏
+states.push({entityId:'weather.caiyun',name:'彩云天气',domain:'weather',state:'partlycloudy',temperature:26.2})
+states.push({entityId:'weather.tianqi',name:'杭州',domain:'weather',state:'rainy',temperature:19.4})
+ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:'weather.tianqi'})
+assert.equal(ctx.standbyWeatherText(extract()),'26° 多云')
+states.find(s=>s.entityId==='weather.caiyun').state='unavailable'
+assert.equal(ctx.standbyWeatherText(extract()),'19° 雨') // 彩云不可用回退 tianqi
+ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:'weather.missing'})
+assert.equal(ctx.standbyWeatherText(extract()),'') // 显式备用不可用不再自动跳别家
+ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:''})
+assert.equal(ctx.standbyWeatherText(extract()),'19° 雨') // 备用留空自动回退
+assert.equal(extract().weatherBackupEntity,null)
+states.find(s=>s.entityId==='weather.tianqi').state='unavailable'
+assert.equal(ctx.standbyWeatherText(extract()),'') // 两者都不可用隐藏
+states.find(s=>s.entityId==='weather.caiyun').state='partlycloudy'
+states.find(s=>s.entityId==='weather.tianqi').state='rainy'
+ctx.applyBindings({weatherEntity:'weather.caiyun',weatherBackupEntity:null,standbyWeather:true})
 ctx.applyBindings({standbyIndoor:false})
 assert.equal(ctx.standbyIndoorText(extract()),'')
 console.log('PASS: standby weather and indoor toggles, entity choice, preview text, outdoor skip')
