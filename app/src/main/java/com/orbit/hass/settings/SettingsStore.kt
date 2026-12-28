@@ -65,6 +65,13 @@ class SettingsStore(context: Context) {
         prefs.edit().putBoolean(KEY_PRINTER_SEEDED, true).apply()
     }
 
+    /** 发现扫地机实体后自动补入「扫地机」页只做一次。 */
+    fun vacuumPageSeeded(): Boolean = prefs.getBoolean(KEY_VACUUM_SEEDED, false)
+
+    fun markVacuumPageSeeded() {
+        prefs.edit().putBoolean(KEY_VACUUM_SEEDED, true).apply()
+    }
+
     private fun parseBindings(raw: String?): EntityBindings {
         if (raw.isNullOrBlank()) return EntityBindings()
         return try {
@@ -184,5 +191,6 @@ class SettingsStore(context: Context) {
         private const val KEY_AUTH_USER = "auth_user"
         private const val KEY_ALIAS = "orbit_token_key"
         private const val KEY_PRINTER_SEEDED = "printer_page_seeded"
+        private const val KEY_VACUUM_SEEDED = "vacuum_page_seeded"
     }
 }

@@ -20,4 +20,7 @@ class SettingsStore(@Suppress("UNUSED_PARAMETER") context: Context) {
     var printerSeeded = false
     fun printerPageSeeded() = printerSeeded
     fun markPrinterPageSeeded() { printerSeeded = true }
+    var vacuumSeeded = false
+    fun vacuumPageSeeded() = vacuumSeeded
+    fun markVacuumPageSeeded() { vacuumSeeded = true }
 }

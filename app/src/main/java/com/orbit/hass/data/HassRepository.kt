@@ -174,7 +174,7 @@ class HassRepository(context: Context) {
         return current.takeIf { ws === before && _connection.value.kind == ConnKind.CONNECTED && !it.insecureTls }
     }
 
-    // 首次连上并发现拓竹实体时，把「打印机」系统页补到时钟页之前；只执行一次
+    // 首次连上并发现拓竹/扫地机实体时，把对应系统页补到时钟页之前；各只执行一次
     private fun seedPrinterPage(list: List<HassState>) {
         if (store.printerPageSeeded()) return
         if (PrinterInfo.find(list.associateBy { it.entityId }) == null) return
@@ -184,6 +184,18 @@ class HassRepository(context: Context) {
         val pages = b.pages.toMutableList()
         val clock = pages.indexOfFirst { it.kind == "clock" }
         pages.add(if (clock >= 0) clock else pages.size, DialPage("printer"))
+        updateBindings(b.copy(pages = pages))
+    }
+
+    private fun seedVacuumPage(list: List<HassState>) {
+        if (store.vacuumPageSeeded()) return
+        if (VacuumInfo.find(list.associateBy { it.entityId }) == null) return
+        store.markVacuumPageSeeded()
+        val b = _bindings.value
+        if (b.pages.any { it.kind == "vacuum" }) return
+        val pages = b.pages.toMutableList()
+        val clock = pages.indexOfFirst { it.kind == "clock" }
+        pages.add(if (clock >= 0) clock else pages.size, DialPage("vacuum"))
         updateBindings(b.copy(pages = pages))
     }
 
@@ -226,6 +238,7 @@ class HassRepository(context: Context) {
             if (res.ok && list != null) {
                 _states.value = list.associateBy { it.entityId }
                 seedPrinterPage(list)
+                seedVacuumPage(list)
             }
             if (!running || epoch != generation.get()) return@launch
             openSocket(c)

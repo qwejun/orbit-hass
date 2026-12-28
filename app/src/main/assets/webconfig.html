@@ -495,6 +495,7 @@
   var favorites = [], extraClimate = [], devices = Object.create(null);
   var home = null, position = -1;
   var dialIcons = {
+  "vacuum": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"currentColor\" stroke-width=\"1.7\"/><circle cx=\"12\" cy=\"9.4\" r=\"2.3\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M5.6 16.2h12.8\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M8.2 19h.01M12 19h.01M15.8 19h.01\" stroke=\"currentColor\" stroke-width=\"2.2\"/></svg>",
   "printer": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 8V3.5h10V8\" stroke=\"currentColor\" stroke-width=\"1.7\"/><rect x=\"3\" y=\"8\" width=\"18\" height=\"9\" rx=\"2\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M7 17v3.5h10V17\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M16.8 11.6h.01\" stroke=\"currentColor\" stroke-width=\"2.2\"/></svg>",
   "power": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v9\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M6.3 6.3a8 8 0 1 0 11.4 0\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
   "ac": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2v20M4.2 6.6l15.6 8.8M19.8 6.6 4.2 15.4\" stroke=\"currentColor\" stroke-width=\"1.7\"/><path d=\"M9.4 3.4 12 5.6l2.6-2.2M9.4 20.6 12 18.4l2.6 2.2\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
@@ -512,9 +513,9 @@
   "play": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14l11-7z\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
   "pause": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14M16 5v14\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>"
 };
-  var templates = {home:'常用总览',lights:'灯光',climate:'温控',media:'音箱',environment:'环境',printer:'打印机',clock:'时钟'};
+  var templates = {home:'常用总览',lights:'灯光',climate:'温控',media:'音箱',environment:'环境',printer:'打印机',vacuum:'扫地机',clock:'时钟'};
   var glyphs = {home:'home',lights:'light',climate:'ac',media:'speaker',media_player:'speaker',
-    environment:'heat',clock:'sleep',printer:'printer',switch:'power',cover:'curtain',temperature:'heat',mode:'ac',speed:'fan',
+    environment:'heat',clock:'sleep',printer:'printer',vacuum:'vacuum',switch:'power',cover:'curtain',temperature:'heat',mode:'ac',speed:'fan',
     swing:'fan',oscillate:'fan',preset:'sleep',media_play:'play',media_pause:'pause',media_previous_track:'prev',
     media_next_track:'next',volume_up:'vol',volume_down:'vol'};
   var positions = ['左上','右上','左下','右下'];
@@ -622,7 +623,7 @@
     if(!select.options.length) node('option',select,'没有可添加的设备');
   }
   function labelState(d) {
-    return d ? ({on:'已开',off:'已关',cool:'制冷',heat:'制热',playing:'播放中',paused:'暂停',unavailable:'离线',unknown:'未知'}[d.state]||d.state) : '未绑定';
+    return d ? ({on:'已开',off:'已关',cool:'制冷',heat:'制热',playing:'播放中',paused:'暂停',cleaning:'清扫中',returning:'回充中',docked:'已回坞',error:'故障',unavailable:'离线',unknown:'未知'}[d.state]||d.state) : '未绑定';
   }
   function printerSummary() {
     // 从探针状态里找拓竹：sensor.<前缀>_print_status 存在即认为有打印机
@@ -638,6 +639,31 @@
     if (status === 'finish') progress = 100;
     return {status:status, text:names[status] || status || '离线', progress:progress,
       nozzle:num(val('nozzle_temperature')), bed:num(val('bed_temperature')), chamber:num(val('chamber_temperature'))};
+  }
+  function vacuumSummary() {
+    // 从探针状态里找扫地机：vacuum.* 存在即认为有扫地机，优先取在线的
+    var ids = Object.keys(devices || {}).filter(function (id) { return /^vacuum\./.test(id); }).sort();
+    if (!ids.length) return null;
+    var pick = ids.filter(function (id) { return devices[id] && devices[id].state !== 'unavailable'; })[0] || ids[0];
+    var d = devices[pick], state = String(d.state || '').toLowerCase();
+    var prefix = pick.slice(7);
+    var val = function (suffix, domain) { var e = devices[(domain || 'sensor') + '.' + prefix + '_' + suffix]; return e ? e.state : null; };
+    var num = function (v) { var n = parseFloat(v); return isFinite(n) ? n : null; };
+    var names = {cleaning:'清扫中', returning:'回充中', docked:'已回坞', paused:'已暂停', idle:'空闲', error:'故障', unavailable:'离线', unknown:'离线'};
+    var text = names[state] || state || '离线';
+    if (state === 'docked') {
+      var ss = String(val('status') || '').toLowerCase();
+      if (ss === 'charging') text = '充电中';
+      else if (ss === 'charging_complete') text = '已充满';
+      else if (ss === 'washing_the_mop' || ss === 'going_to_wash_the_mop') text = '洗拖布中';
+      else if (ss === 'emptying_the_bin') text = '集尘中';
+    }
+    var room = val('current_room');
+    var battery = num(val('battery'));
+    var progress = Math.max(0, Math.min(100, Math.round(num(val('cleaning_progress')) || 0)));
+    var active = state === 'cleaning' || state === 'paused' || state === 'returning';
+    return {state: state, text: text, active: active, battery: battery == null ? null : Math.round(battery),
+      progress: progress, room: room && room !== 'unknown' && room !== 'unavailable' ? room : ''};
   }
   function previewTiles(p,b,options) {
     var list=[];
@@ -681,6 +707,17 @@
       ] : [
         {label:'打印机',status:'未发现',icon:'printer'},{label:'进度',status:'—',icon:'printer'},
         {label:'喷嘴',status:'—',icon:'heat'},{label:'热床',status:'—',icon:'heat'}
+      ];
+    } else if (p.kind==='vacuum') {
+      var vv=vacuumSummary();
+      list=vv ? [
+        {label:'状态',status:vv.text,icon:'vacuum',active:vv.state==='cleaning'},
+        {label:'电量',status:vv.battery==null?'—':vv.battery+'%',icon:'power'},
+        {label:'清扫进度',status:vv.progress+'%',icon:'vacuum',active:vv.active},
+        {label:'房间',status:vv.room||'—',icon:'home'}
+      ] : [
+        {label:'扫地机',status:'未发现',icon:'vacuum'},{label:'电量',status:'—',icon:'power'},
+        {label:'清扫进度',status:'—',icon:'vacuum'},{label:'房间',status:'—',icon:'home'}
       ];
     }
     return p.order.map(function(i){return list[i]||{label:'—',status:'未绑定'};});
@@ -776,7 +813,8 @@
       home:'设备库  ›',lights:b.lights.filter(function(id){return devices[id] && devices[id].state==='on';}).length+' 盏已开',
       climate:displayName(b.climates.concat(b.blankets).find(Boolean)),media:displayName(b.mediaPlayer),
       environment:labelState(devices[b.tempSensor]),
-      printer:(function(){var pv=printerSummary(); return pv?(pv.text+(pv.progress>0&&pv.progress<100?' '+pv.progress+'%':'')):'未发现打印机';})()
+      printer:(function(){var pv=printerSummary(); return pv?(pv.text+(pv.progress>0&&pv.progress<100?' '+pv.progress+'%':'')):'未发现打印机';})(),
+      vacuum:(function(){var vv=vacuumSummary(); return vv?(vv.text+(vv.active&&vv.progress>0?' '+vv.progress+'%':'')):'未发现扫地机';})()
     })[p.kind]||'';
     el('demoItems').textContent='';
     if(clock) {tickClock();return;}

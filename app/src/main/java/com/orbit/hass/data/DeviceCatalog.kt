@@ -40,8 +40,12 @@ object DeviceCatalog {
         "on" -> "已开"
         "off" -> "已关"
         "playing" -> "播放中"
-        "paused" -> "暂停"
+        "paused" -> if (s.domain == "vacuum") "已暂停" else "暂停"
         "idle" -> "空闲"
+        "cleaning" -> "清扫中"
+        "returning" -> "回充中"
+        "docked" -> "已回坞"
+        "error" -> "故障"
         "open" -> "已打开"
         "closed" -> "已关闭"
         else -> s.state + s.attrString("unit_of_measurement").orEmpty()
@@ -118,6 +122,14 @@ object DeviceCatalog {
             }
             "select", "input_select" -> for (option in s.attrList("options").distinct())
                 add(Action("选择 · $option", "select_option", mapOf("option" to option)))
+            "vacuum" -> {
+                add(Action("开始清扫", "start"))
+                if (s.state == "cleaning") add(Action("暂停", "pause"))
+                add(Action("回坞", "return_to_base"))
+                add(Action("找机", "locate"))
+                for (f in s.attrList("fan_speed_list").distinct())
+                    add(Action("档位 · ${VacuumInfo.fanLabel(f) ?: f}", "set_fan_speed", mapOf("fan_speed" to f)))
+            }
         }
     }
 }

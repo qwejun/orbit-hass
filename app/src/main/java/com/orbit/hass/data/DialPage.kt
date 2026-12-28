@@ -26,10 +26,10 @@ data class DialPage(
     }
 
     companion object {
-        // printer 排在 device 之后：既有的 page code（home=0 … clock=5、device=6）保持稳定
-        val kinds = listOf("home", "lights", "climate", "media", "environment", "clock", "device", "printer")
-        // 打印机页不进默认表盘：连上 HA 发现拓竹实体后由仓库一次性补入，之后可在网页增删
-        fun defaults() = kinds.filter { it != "device" && it != "printer" }.map { DialPage(it) }
+        // printer / vacuum 排在 device 之后：既有的 page code（home=0 … clock=5、device=6）保持稳定
+        val kinds = listOf("home", "lights", "climate", "media", "environment", "clock", "device", "printer", "vacuum")
+        // 打印机/扫地机页不进默认表盘：连上 HA 发现对应实体后由仓库一次性补入，之后可在网页增删
+        fun defaults() = kinds.filter { it != "device" && it != "printer" && it != "vacuum" }.map { DialPage(it) }
         fun read(raw: JsonElement?): List<DialPage>? {
             if (raw?.isJsonArray != true) return null
             val seen = mutableSetOf<String>()

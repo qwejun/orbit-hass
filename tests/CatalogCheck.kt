@@ -269,9 +269,78 @@ fun main() {
     check(PrinterInfo.find(emptyMap()) == null)
     check(PrinterInfo.duration(0.02) == "1 分钟" && PrinterInfo.duration(2.0) == "2 小时" && PrinterInfo.duration(2.5) == "2 小时 30 分")
     // 打印机页是可读写的第 8 种页面，且不进默认表盘
-    check(DialPage.kinds.last() == "printer")
-    check(DialPage.defaults().size == 6 && DialPage.defaults().none { it.kind == "printer" })
+    check(DialPage.kinds[7] == "printer" && DialPage.kinds.last() == "vacuum")
+    check(DialPage.defaults().size == 6 && DialPage.defaults().none { it.kind == "printer" || it.kind == "vacuum" })
     val pg = DialPage.read(JsonParser.parseString("""[{"kind":"printer"},{"kind":"clock"}]"""))
     check(pg != null && pg[0].code == 7 && pg[1].code == 5)
     println("PASS: printer snapshot, progress, layers, temps, AMS trays, finish/pause/idle/offline/failed")
+
+    // 扫地机快照（字段取自本机 HA 的石头 P10 Pro 实体）
+    val vp = "ke_ting_p10_pro"
+    val vacuumStates = listOf(
+        pst("vacuum.$vp", "docked", """{"friendly_name":"P10 Pro","fan_speed":"smart_mode","fan_speed_list":["quiet","balanced","turbo","max","max_plus","off","smart_mode","custom"],"supported_features":30524}"""),
+        pst("sensor.${vp}_status", "charging"),
+        pst("sensor.${vp}_battery", "73"),
+        pst("sensor.${vp}_cleaning_progress", "0"),
+        pst("sensor.${vp}_cleaning_area", "49.0"),
+        pst("sensor.${vp}_cleaning_time", "54.35"),
+        pst("sensor.${vp}_current_room", "客厅"),
+        pst("sensor.${vp}_vacuum_error", "none"),
+        pst("sensor.${vp}_main_brush_time_left", "170.008055555556"),
+        pst("sensor.${vp}_side_brush_time_left", "-325.441111111111"),
+        pst("sensor.${vp}_filter_time_left", "20.0080555555556"),
+        pst("sensor.${vp}_sensor_time_left", "-298.171666666667"),
+        pst("sensor.p10_pro_dock_dock_error", "water_empty"),
+        pst("sensor.p10_pro_dock_strainer_time_left", "-95"),
+        pst("binary_sensor.${vp}_charging", "on"),
+        pst("binary_sensor.${vp}_water_shortage", "on"),
+        pst("binary_sensor.p10_pro_dock_clean_water_box", "on"),
+        pst("binary_sensor.p10_pro_dock_dirty_water_box", "off"),
+        pst("binary_sensor.p10_pro_dock_cleaning_fluid", "off"),
+        pst("select.${vp}_cleaning_mode", "smart_mode"),
+        pst("select.${vp}_mop_intensity", "smart_mode")
+    ).associateBy { it.entityId }
+    val vd = VacuumInfo.find(vacuumStates)!!
+    check(vd.entityId == "vacuum.$vp" && vd.prefix == vp && vd.name == "P10 Pro")
+    check(vd.state == "docked" && vd.statusText == "充电中" && vd.charging && !vd.offline)
+    check(!vd.cleaning && !vd.paused && !vd.returning && !vd.showProgress && !vd.active)
+    check(vd.battery == 73 && vd.gauge == 73 && vd.progress == 0)
+    check(vd.room == "客厅" && vd.area == "49 m²" && vd.cleanTime == "54 分")
+    check(vd.fanRaw == "smart_mode" && vd.fan == "智能" && vd.fanList.size == 8)
+    check(vd.modeText == "清扫 智能 · 拖地 智能")
+    check(vd.warning == "清水箱缺水" && !vd.warningCritical)
+    check(vd.tanks.map { it.label } == listOf("清水", "脏水", "清洁液") && vd.tanks.map { it.on } == listOf(true, false, false))
+    check(vd.consumable == "边刷需更换")
+    // 清扫中：环上显示进度，模式行保留；拖地中与暂停、回充
+    val cleaningStates = vacuumStates + ("vacuum.$vp" to pst("vacuum.$vp", "cleaning", """{"friendly_name":"P10 Pro","fan_speed":"turbo","fan_speed_list":["quiet","balanced","turbo","max","max_plus","off","smart_mode","custom"]}""")) +
+        ("sensor.${vp}_status" to pst("sensor.${vp}_status", "cleaning")) +
+        ("sensor.${vp}_cleaning_progress" to pst("sensor.${vp}_cleaning_progress", "42"))
+    val vc = VacuumInfo.find(cleaningStates)!!
+    check(vc.cleaning && !vc.paused && vc.active && vc.showProgress && vc.progress == 42 && vc.gauge == 42)
+    check(vc.statusText == "清扫中" && vc.fan == "强力" && vc.room == "客厅" && vc.battery == 73)
+    val mop = VacuumInfo.find(cleaningStates + ("sensor.${vp}_status" to pst("sensor.${vp}_status", "robot_status_mopping")))!!
+    check(mop.cleaning && mop.statusText == "拖地中")
+    val vpause = VacuumInfo.find(cleaningStates + ("vacuum.$vp" to pst("vacuum.$vp", "paused", """{"fan_speed":"turbo","fan_speed_list":["turbo"]}""")))!!
+    check(vpause.paused && vpause.statusText == "已暂停" && vpause.showProgress && vpause.gauge == 42)
+    val vret = VacuumInfo.find(vacuumStates + ("vacuum.$vp" to pst("vacuum.$vp", "returning")) )!!
+    check(vret.returning && vret.statusText == "回充中" && vret.showProgress)
+    val vwash = VacuumInfo.find(vacuumStates + ("sensor.${vp}_status" to pst("sensor.${vp}_status", "washing_the_mop")))!!
+    check(vwash.dockBusy && vwash.statusText == "洗拖布中" && !vwash.charging)
+    // 故障（吸尘错误优先于基座缺水）、基座污水满、离线
+    val vbad = VacuumInfo.find(vacuumStates + ("vacuum.$vp" to pst("vacuum.$vp", "error")) +
+        ("sensor.${vp}_vacuum_error" to pst("sensor.${vp}_vacuum_error", "main_brush_jammed")))!!
+    check(vbad.warningCritical && vbad.warning == "主刷缠绕" && vbad.statusText == "故障")
+    val vfull = VacuumInfo.find(vacuumStates - "binary_sensor.${vp}_water_shortage" +
+        ("sensor.p10_pro_dock_dock_error" to pst("sensor.p10_pro_dock_dock_error", "waste_water_tank_full")))!!
+    check(vfull.warning == "污水箱已满" && !vfull.warningCritical)
+    val voff = VacuumInfo.find(vacuumStates + ("vacuum.$vp" to pst("vacuum.$vp", "unavailable")))!!
+    check(voff.offline && voff.statusText == "离线" && voff.gauge == 73)
+    check(VacuumInfo.find(emptyMap()) == null)
+    val vActs = DeviceCatalog.actions(vacuumStates.getValue("vacuum.$vp")).map { it.label }
+    check(vActs.containsAll(listOf("开始清扫", "回坞", "找机", "档位 · 智能", "档位 · 超强")))
+    check(DeviceCatalog.status(vacuumStates.getValue("vacuum.$vp")) == "已回坞")
+    // 扫地机页是可读写的第 9 种页面，且不进默认表盘
+    val vpg = DialPage.read(JsonParser.parseString("""[{"kind":"vacuum"},{"kind":"clock"}]"""))
+    check(vpg != null && vpg[0].code == 8 && vpg[1].code == 5)
+    println("PASS: vacuum snapshot, battery, progress, room/area/time, fan, dock tanks, warning, consumable, offline")
 }

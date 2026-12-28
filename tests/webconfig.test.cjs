@@ -116,11 +116,11 @@ ac.functions = ['power','mode','temperature','fan','swing','status'].map(k=>({ke
 aux.functions = [{key:aux.entityId+'#power',label:'辅助'}]
 other.functions = [{key:other.entityId+'#power',label:'其他'}]
 ctx.applyBindings({})
-assert.equal(extract().pages.length,7)
+assert.equal(extract().pages.length,8)
 assert.equal(ctx.addPage('device',ac.entityId),true)
 assert.equal(ctx.addPage('device',aux.entityId),false)
 assert.equal(ctx.addPage('device','missing.id'),false)
-ctx.movePage(7,0)
+ctx.movePage(8,0)
 ctx.swapTiles(0,1)
 assert.equal(ctx.setFunction(1,other.functions[0].key),false)
 assert.equal(ctx.setFunction(1,aux.functions[0].key),true)
@@ -132,7 +132,7 @@ assert.deepEqual(first.slots,[aux.functions[0].key,ac.functions[3].key,ac.functi
 ctx.applyBindings(extract())
 assert.deepEqual(extract().pages[0],first)
 ctx.removePage()
-assert.equal(extract().pages.length,7)
+assert.equal(extract().pages.length,8)
 ctx.undoPage()
 assert.deepEqual(extract().pages[0],first)
 ctx.applyBindings({pages:[first,ctx.makePage('clock')]})
@@ -207,3 +207,28 @@ assert.equal(ctx.printerSummary().progress, 100)
 assert.equal(ctx.printerSummary().text, '已完成')
 assert.equal(ctx.addPage('printer'), false) // 默认表盘已含打印机页
 console.log('PASS: printer summary, progress, finish, template present')
+
+// vacuum page (Roborock) preview summary
+states.push({entityId:'vacuum.ke_ting_p10_pro',name:'P10 Pro',domain:'vacuum',state:'docked'})
+states.push({entityId:'sensor.ke_ting_p10_pro_status',name:'P10 Pro 状态',domain:'sensor',state:'charging'})
+states.push({entityId:'sensor.ke_ting_p10_pro_battery',name:'P10 Pro 电池',domain:'sensor',state:'73'})
+states.push({entityId:'sensor.ke_ting_p10_pro_cleaning_progress',name:'P10 Pro 清扫进度',domain:'sensor',state:'0'})
+states.push({entityId:'sensor.ke_ting_p10_pro_current_room',name:'P10 Pro 当前房间',domain:'sensor',state:'客厅'})
+ctx.applyBindings({pages:[{kind:'vacuum',entity:'',title:'',order:[0,1,2,3],slots:[null,null,null,null]}]})
+var vv = ctx.vacuumSummary()
+assert.equal(vv.text, '充电中')
+assert.equal(vv.battery, 73)
+assert.equal(vv.progress, 0)
+assert.equal(vv.room, '客厅')
+assert.equal(vv.active, false)
+assert.equal(ctx.previewTiles(extract().pages[0], extract(), [])[1].status, '73%')
+states.find(s=>s.entityId==='vacuum.ke_ting_p10_pro').state = 'cleaning'
+states.find(s=>s.entityId==='sensor.ke_ting_p10_pro_status').state = 'cleaning'
+states.find(s=>s.entityId==='sensor.ke_ting_p10_pro_cleaning_progress').state = '42'
+ctx.applyBindings({pages:[{kind:'vacuum',entity:'',title:'',order:[0,1,2,3],slots:[null,null,null,null]}]})
+assert.equal(ctx.vacuumSummary().text, '清扫中')
+assert.equal(ctx.vacuumSummary().progress, 42)
+assert.equal(ctx.vacuumSummary().active, true)
+assert.equal(ctx.previewTiles(extract().pages[0], extract(), [])[2].status, '42%')
+assert.equal(ctx.addPage('vacuum'), false) // 默认表盘已含扫地机页
+console.log('PASS: vacuum summary, battery, cleaning progress, template present')
