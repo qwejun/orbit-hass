@@ -856,20 +856,20 @@ class DialPagerView @JvmOverloads constructor(
         fill.color = 0xFFFFFFFF.toInt()
         canvas.drawCircle(px, py, dm(3f), fill)
 
-        // 纵向分三组，组内紧（约 22px）、组间松（约 70px），避免五行等距堆成一坨：
-        // 上组 天气主行(-202) + 副信息(-140)；中组 时间(基线 +48)；下组 日期(+136) + 室内(+180)
-        setText(dm(164f), C.TEXT, 0.01f, 3)
+        // 纵向分三组，组内紧（约 22px）、组间松（约 82px），避免五行等距堆成一坨：
+        // 上组 天气主行(-206) + 副信息(-144)；中组 时间 156 号(基线 +50)；下组 日期(+154) + 室内(+196)
+        setText(dm(156f), C.TEXT, 0.01f, 3)
         drawCentered(canvas, String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY),
-            cal.get(Calendar.MINUTE)), cx, cy + dm(48f), dm(565f))
+            cal.get(Calendar.MINUTE)), cx, cy + dm(50f), dm(565f))
         val day = C.WEEK[cal.get(Calendar.DAY_OF_WEEK) - 1]
         setText(dm(24f), C.LABEL, 0.08f)
         drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 · $day",
-            cx, cy + dm(136f), dm(456f))
+            cx, cy + dm(154f), dm(456f))
 
         // 天气主行：图标 + 温度状况 + 今日高低温（实体不带高低温属性时只显示主行）
         val weather = StandbyInfo.weather(states, b)
         if (weather != null) {
-            val midY = cy - dm(202f)
+            val midY = cy - dm(206f)
             val iconR = dm(24f)
             val gap = dm(11f)
             val gap2 = dm(13f)
@@ -898,13 +898,13 @@ class DialPagerView @JvmOverloads constructor(
         if (weather != null && weather.details.isNotEmpty()) {
             val detail = weather.details[(sec / 5) % weather.details.size]
             setText(dm(20f), C.TEXT2, 0.06f)
-            drawCentered(canvas, detail, cx, cy - dm(140f), dm(330f))
+            drawCentered(canvas, detail, cx, cy - dm(144f), dm(330f))
         }
         // 室内温湿度行：日期下方，没有可用传感器数值时隐藏。
         val indoor = StandbyInfo.indoor(states, b)
         if (indoor != null) {
             setText(dm(24f), C.TEXT2, 0.04f)
-            drawCentered(canvas, indoor, cx, cy + dm(180f), dm(460f))
+            drawCentered(canvas, indoor, cx, cy + dm(196f), dm(460f))
         }
     }
 
