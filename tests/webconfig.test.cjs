@@ -158,7 +158,7 @@ states.push({entityId:'sensor.bed_h',name:'卧室 湿度',domain:'sensor',state:
 states.push({entityId:'sensor.ac_outdoor',name:'空调 室外环境温度',domain:'sensor',state:'28.9',deviceClass:'temperature'})
 ctx.applyBindings({})
 assert.equal(ctx.standbyWeatherText(extract()),'24° 多云')
-assert.equal(ctx.standbyIndoorText(extract()),'室内 21° · 45.5%')
+assert.equal(ctx.standbyIndoorText(extract()),'室内 21° · 46%')
 ctx.applyBindings({standbyWeather:false})
 assert.equal(ctx.standbyWeatherText(extract()),'')
 ctx.applyBindings({weatherEntity:'weather.other'})

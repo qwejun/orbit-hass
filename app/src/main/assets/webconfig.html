@@ -658,8 +658,8 @@
     return p.order.map(function(i){return list[i]||{label:'—',status:'未绑定'};});
   }
   function standbyNumText(v) {
-    v = Number(v);
-    return Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+    // 与圆屏 StandbyInfo 一致：室内温湿度四舍五入取整
+    return String(Math.round(Number(v)));
   }
   function standbyWeatherText(b) {
     if (b.standbyWeather === false || !state.probe) return '';

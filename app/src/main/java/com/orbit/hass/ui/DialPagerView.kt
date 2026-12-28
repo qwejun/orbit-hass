@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
@@ -594,14 +595,20 @@ class DialPagerView @JvmOverloads constructor(
         val cursor = if (travel > 0) 15f - travel * 16f else 45f - travel * 16f
         for (i in 0 until 60) {
             val deg = i * 6f - 90f
+            // 12/3/6/9 四个整点刻度加长加亮，与 5 分钟刻度形成层次
+            val quarter = i % 15 == 0
             val major = i % 5 == 0
             val a = Math.toRadians(deg.toDouble())
-            val r1 = dm(if (major) 358f else 370f)
+            val r1 = dm(when { quarter -> 350f; major -> 358f; else -> 370f })
             val r2 = dm(380f)
             val c = cos(a).toFloat()
             val s = sin(a).toFloat()
-            stroke.strokeWidth = dm(if (major) 2f else 1f)
-            stroke.color = if (major) 0x29FFFFFF else 0x12FFFFFF
+            stroke.strokeWidth = dm(when { quarter -> 2.8f; major -> 2f; else -> 1f })
+            stroke.color = when {
+                quarter -> 0x52FFFFFF.toInt()
+                major -> 0x29FFFFFF
+                else -> 0x12FFFFFF
+            }
             if (travel != 0f && abs(i - cursor) < 4f) {
                 stroke.color = argb((1f - abs(i - cursor) / 4f) * min(1f, abs(travel) * 7f), C.ACCENT2)
                 stroke.strokeWidth = dm(3f)
@@ -812,54 +819,94 @@ class DialPagerView @JvmOverloads constructor(
     private fun drawClock(canvas: Canvas, states: Map<String, HassState>, b: EntityBindings) {
         val cal = Calendar.getInstance()
         val sec = cal.get(Calendar.SECOND)
-        val angle = Math.toRadians((6 * sec - 90).toDouble())
-        val px = cx + dm(338f) * cos(angle).toFloat()
-        val py = cy + dm(338f) * sin(angle).toFloat()
+        val headDeg = sec * 6f - 90f
+        val ringR = dm(338f)
+        val ring = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.shader = null
         stroke.strokeWidth = dm(2f)
         stroke.color = 0x1F8BBBE4
-        canvas.drawCircle(cx, cy, dm(338f), stroke)
-        val ring = RectF(cx - dm(338f), cy - dm(338f), cx + dm(338f), cy + dm(338f))
-        for (i in 0..23) {
-            val fade = 1f - i / 24f
-            stroke.color = argb(fade * fade, C.ACCENT2)
-            stroke.strokeWidth = dm(1f + fade * 3f)
-            canvas.drawArc(ring, sec * 6f - 90f - (i + 1) * 3f, 3f, false, stroke)
+        canvas.drawCircle(cx, cy, ringR, stroke)
+
+        // 流星拖尾：整段圆弧用 SweepGradient 连续插值（按绝对角度预计算透明度），消除分段拼接的色阶与接缝
+        val tailDeg = 82f
+        val tailStart = headDeg - tailDeg
+        val steps = 180 // 每 2° 一个色标，平方曲线在整段上平滑过渡
+        val colors = IntArray(steps)
+        for (i in 0 until steps) {
+            val ang = i * 360f / steps
+            val d = ((headDeg - ang) % 360f + 360f) % 360f
+            val k = if (d <= tailDeg) 1f - d / tailDeg else 0f
+            colors[i] = argb(k * k, C.ACCENT2)
         }
+        stroke.shader = SweepGradient(cx, cy, colors, null)
+        stroke.strokeWidth = dm(3.6f)
+        canvas.drawArc(ring, tailStart, tailDeg, false, stroke)
+        stroke.shader = null
+
+        // 头部光点：由外到内三层柔光 + 白色高光芯
+        val angle = Math.toRadians(headDeg.toDouble())
+        val px = cx + ringR * cos(angle).toFloat()
+        val py = cy + ringR * sin(angle).toFloat()
         fill.style = Paint.Style.FILL
-        fill.shader = RadialGradient(px, py, dm(27f), 0xAA5EDBFF.toInt(), 0x005EDBFF, Shader.TileMode.CLAMP)
-        canvas.drawCircle(px, py, dm(27f), fill)
+        fill.shader = RadialGradient(px, py, dm(40f), 0x2E5EDBFF, 0x005EDBFF, Shader.TileMode.CLAMP)
+        canvas.drawCircle(px, py, dm(40f), fill)
+        fill.shader = RadialGradient(px, py, dm(24f), 0xAA5EDBFF.toInt(), 0x005EDBFF, Shader.TileMode.CLAMP)
+        canvas.drawCircle(px, py, dm(24f), fill)
         fill.shader = null
         fill.color = 0xFFD1FAFF.toInt()
-        canvas.drawCircle(px, py, dm(6.5f), fill)
+        canvas.drawCircle(px, py, dm(6.2f), fill)
+        fill.color = 0xFFFFFFFF.toInt()
+        canvas.drawCircle(px, py, dm(3f), fill)
+
         setText(dm(164f), C.TEXT, 0.01f, 3)
         drawCentered(canvas, String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY),
             cal.get(Calendar.MINUTE)), cx, cy + dm(33f), dm(565f))
         val day = C.WEEK[cal.get(Calendar.DAY_OF_WEEK) - 1]
-        setText(dm(26f), C.LABEL, 0.10f)
-        drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日   $day",
-            cx, cy + dm(110f), dm(456f))
+        setText(dm(26f), C.LABEL, 0.08f)
+        drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 · $day",
+            cx, cy + dm(108f), dm(456f))
 
-        // 天气行：时间上方，图标 + 温度 + 中文状况；无天气实体或不可用时整行隐藏。
+        // 天气主行：图标 + 温度状况 + 今日高低温（实体不带高低温属性时只显示主行）
         val weather = StandbyInfo.weather(states, b)
         if (weather != null) {
-            setText(dm(30f), 0xFFE4EEF8.toInt(), 0.02f)
-            val tw = textPaint.measureText(weather.text)
-            val r = dm(20f)
+            val midY = cy - dm(168f)
+            val iconR = dm(24f)
             val gap = dm(11f)
-            val left = cx - (r * 2 + gap + tw) / 2f
-            val midY = cy - dm(134f)
-            drawWeatherIcon(canvas, weather.code, left + r, midY, r)
+            val gap2 = dm(13f)
+            val mainColor = 0xFFEAF2FA.toInt()
+            setText(dm(34f), mainColor, 0.02f)
+            val mainW = textPaint.measureText(weather.text)
+            val hl = weather.highLow
+            var hlW = 0f
+            if (hl != null) {
+                setText(dm(24f), C.LABEL, 0.02f)
+                hlW = textPaint.measureText(hl)
+            }
+            val total = iconR * 2 + gap + mainW + (if (hl != null) gap2 + hlW else 0f)
+            val left = cx - total / 2f
+            drawWeatherIcon(canvas, weather.code, left + iconR, midY, iconR)
+            setText(dm(34f), mainColor, 0.02f)
             textPaint.textAlign = Paint.Align.LEFT
-            canvas.drawText(weather.text, left + r * 2 + gap, midY + dm(10.5f), textPaint)
+            canvas.drawText(weather.text, left + iconR * 2 + gap, midY + dm(12f), textPaint)
+            if (hl != null) {
+                setText(dm(24f), C.LABEL, 0.02f)
+                textPaint.textAlign = Paint.Align.LEFT
+                canvas.drawText(hl, left + iconR * 2 + gap + mainW + gap2, midY + dm(8.5f), textPaint)
+            }
+        }
+        // 天气副信息：每 5 秒轮换一项；只读实体属性，不产生请求
+        if (weather != null && weather.details.isNotEmpty()) {
+            val detail = weather.details[(sec / 5) % weather.details.size]
+            setText(dm(20f), C.TEXT2, 0.06f)
+            drawCentered(canvas, detail, cx, cy - dm(118f), dm(330f))
         }
         // 室内温湿度行：日期下方，没有可用传感器数值时隐藏。
         val indoor = StandbyInfo.indoor(states, b)
         if (indoor != null) {
-            setText(dm(25f), C.TEXT2, 0.04f)
-            drawCentered(canvas, indoor, cx, cy + dm(164f), dm(460f))
+            setText(dm(26f), C.TEXT2, 0.04f)
+            drawCentered(canvas, indoor, cx, cy + dm(166f), dm(460f))
         }
     }
 
@@ -868,7 +915,7 @@ class DialPagerView @JvmOverloads constructor(
         fill.style = Paint.Style.FILL
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
-        val sunC = 0xFFFFD27A.toInt()
+        val sunC = 0xFFFFD58A.toInt()
         val cloudC = 0xFFBBC9D8.toInt()
         val rainC = 0xFF7CE7FF.toInt()
         val snowC = 0xFFEAF4FF.toInt()

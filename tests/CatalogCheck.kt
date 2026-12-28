@@ -178,14 +178,31 @@ fun main() {
     check(StandbyInfo.weather(caiyunDown, EntityBindings(weatherEntity = "weather.caiyun", weatherBackupEntity = "weather.missing")) == null)
     val bothDown = caiyunDown + ("weather.tianqi" to st("weather.tianqi", "unknown", """{}"""))
     check(StandbyInfo.weather(bothDown, EntityBindings(weatherEntity = "weather.caiyun", weatherBackupEntity = "weather.tianqi")) == null)
-    check(StandbyInfo.indoor(env, EntityBindings()) == "室内 21° · 45.5%")
+    check(StandbyInfo.indoor(env, EntityBindings()) == "室内 21° · 46%")
     check(StandbyInfo.indoor(env, EntityBindings(standbyIndoor = false)) == null)
     check(StandbyInfo.indoor(env, EntityBindings(tempSensor = "sensor.offline_t", humiditySensor = "sensor.offline_t")) == null)
     val noTemp = env + ("sensor.bedroom_t" to st("sensor.bedroom_t", "unavailable", """{"device_class":"temperature"}"""))
-    check(StandbyInfo.indoor(noTemp, EntityBindings()) == "室内 45.5%")
+    check(StandbyInfo.indoor(noTemp, EntityBindings()) == "室内 46%")
     val noWeather = env - "weather.home"
     check(StandbyInfo.weather(noWeather, EntityBindings()) == null)
-    check(StandbyInfo.indoor(noWeather, EntityBindings()) == "室内 21° · 45.5%")
+    check(StandbyInfo.indoor(noWeather, EntityBindings()) == "室内 21° · 46%")
+    // tianqi 属性：高低温、分钟级降水、空气质量、室外湿度、风
+    val tianqi = st(
+        "weather.tianqi", "sunny",
+        """{"temperature":4.5,"temphigh":7.0,"templow":-2.0,"forecast_minutely":"未来2小时不会下雨","aqi":"90","humidity":49,"wind_bearing":"西北风","wind_speed":3.0,"wind_speed_unit":"km/h"}"""
+    )
+    val wq = StandbyInfo.weather(mapOf("weather.tianqi" to tianqi), EntityBindings())
+    check(wq?.text == "5° 晴")
+    check(wq?.highLow == "↑7° ↓-2°")
+    check(wq?.details == listOf("未来2小时不会下雨", "空气 良 90", "室外湿度 49%", "西北风 3km/h"))
+    // 其他集成只带温度/湿度：不显示高低温与副信息；数值风向角度转中文方位
+    check(StandbyInfo.weather(env, EntityBindings())?.highLow == null)
+    check(StandbyInfo.weather(env, EntityBindings())?.details?.isEmpty() == true)
+    val windOnly = st("weather.wind", "windy", """{"temperature":10,"wind_bearing":270,"wind_speed":12.5,"wind_speed_unit":"km/h"}""")
+    check(StandbyInfo.weather(mapOf("weather.wind" to windOnly), EntityBindings())?.details == listOf("西风 12.5km/h"))
+    check(StandbyInfo.aqiLevel(50) == "优" && StandbyInfo.aqiLevel(51) == "良" && StandbyInfo.aqiLevel(101) == "轻度" &&
+        StandbyInfo.aqiLevel(201) == "重度" && StandbyInfo.aqiLevel(301) == "严重")
     println("PASS: standby weather, indoor sensors, auto-skip outdoor, toggles, missing entities")
+    println("PASS: standby high/low, rotating details, AQI levels, wind angle")
 }
 
