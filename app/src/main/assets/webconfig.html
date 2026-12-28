@@ -223,6 +223,18 @@
 #clockFace:before{content:"";position:absolute;inset:1%;border-radius:50%;background:conic-gradient(transparent 66%,#277dd7 92%,#89efff 100%);mask:radial-gradient(circle,transparent 68.8%,black 69%,black 70%,transparent 70.4%);transform:rotate(var(--seconds))}
 #clockTime{font:300 18cqw/1.1 "Segoe UI",sans-serif;color:#ecf8ff;font-variant-numeric:tabular-nums;text-shadow:0 0 10cqw #3aaeff36}
 #clockDate{font-size:3.4cqw;letter-spacing:.2em;color:#91c8eb}
+#clockWeather{font-size:3.8cqw;color:#dbeaf7;letter-spacing:.04em;line-height:1.2}
+#clockIndoor{font-size:3.2cqw;color:#9fc0e0;letter-spacing:.06em}
+#clockFace [hidden]{display:none}
+.standby-view{margin:12px 0 16px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:#0a1119}
+.standby-view h3{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.6px}
+.switch-row{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.switch-row select{flex:1;min-width:0}
+.check{display:flex;align-items:center;gap:8px;margin:0;color:var(--text);font-size:14px;cursor:pointer;white-space:nowrap;min-height:42px}
+.check input[type=checkbox]{width:20px;height:20px;min-height:0;padding:0;flex:none;accent-color:var(--accent)}
+.standby-view .pair{margin-top:2px}
+.standby-view .slot{padding:2px 0}
+.standby-view .hint{margin:0 0 8px}
 #fnPanel{font-size:3.4cqw;z-index:3}
 #fnList{width:64%;height:52%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 #studio #fnPanel button{width:100%;background:transparent;font-size:3.35cqw;padding:2.7cqw 0;border-bottom:1px solid #26394d}
@@ -264,7 +276,7 @@
             <button class="chev" id="prevDial" aria-label="上一页">‹</button>
             <button class="chev right" id="nextDial" aria-label="下一页">›</button>
             <div class="nav" id="pageDots"></div>
-            <button id="clockFace" hidden><time id="clockTime"></time><span id="clockDate"></span></button>
+            <button id="clockFace" hidden><span id="clockWeather" hidden></span><time id="clockTime"></time><span id="clockDate"></span><span id="clockIndoor" hidden></span></button>
             <div id="fnPanel" hidden><strong>更换功能</strong><div id="fnList"></div><button id="cancelFn">返回</button></div>
           </div></div>
           <div id="dialNote" aria-live="polite"></div>
@@ -341,6 +353,22 @@
             <option value="0">关闭自动待机</option>
           </select>
           <p class="hint">轻触时钟回首页。扫码配置期间不会自动待机。</p>
+          <div class="standby-view">
+            <h3>时钟待机显示</h3>
+            <div class="switch-row">
+              <label class="check" for="standbyWeather"><input type="checkbox" id="standbyWeather" checked> 天气</label>
+              <select id="weatherEntity" aria-label="天气实体" disabled></select>
+            </div>
+            <p class="hint">天气来自 HA 天气集成（如 Met.no、OpenWeatherMap）。留空自动用第一个可用天气实体；没有天气实体时自动隐藏。</p>
+            <div class="switch-row">
+              <label class="check" for="standbyIndoor"><input type="checkbox" id="standbyIndoor" checked> 室内温湿度</label>
+            </div>
+            <div class="pair">
+              <div class="slot"><label for="tempSensor">室内温度传感器</label><select id="tempSensor" disabled></select></div>
+              <div class="slot"><label for="humiditySensor">室内湿度传感器</label><select id="humiditySensor" disabled></select></div>
+            </div>
+            <p class="hint">与环境页共用。留空自动取第一个可用传感器（跳过室外机、打印机等设备读数）。</p>
+          </div>
           <div class="pair" id="homeGrid">
             <button type="button" id="home0"></button><button type="button" id="home1"></button>
             <button type="button" id="home2"></button><button type="button" id="home3"></button>
@@ -380,8 +408,6 @@
         <div class="slot"><label><span class="dot"></span>场景 1</label><select id="scene0" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>场景 2</label><select id="scene1" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>场景 3</label><select id="scene2" disabled></select></div>
-        <div class="slot"><label><span class="dot"></span>温度传感器</label><select id="tempSensor" disabled></select></div>
-        <div class="slot"><label><span class="dot"></span>湿度传感器</label><select id="humiditySensor" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>PM2.5 传感器</label><select id="pm25Sensor" disabled></select></div>
         <div class="slot"><label><span class="dot"></span>CO₂ 传感器</label><select id="co2Sensor" disabled></select></div>
         <div class="slot wide"><label><span class="dot"></span>光照传感器</label><select id="luxSensor" disabled></select></div>
@@ -405,7 +431,7 @@
   }
 
   function setProbeUi(enabled) {
-    var ids = ['light0','light1','light2','light3','climate','climate1','climate2','climate3','blanket0','blanket1','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor'];
+    var ids = ['light0','light1','light2','light3','climate','climate1','climate2','climate3','blanket0','blanket1','cover','mediaPlayer','scene0','scene1','scene2','tempSensor','humiditySensor','pm25Sensor','co2Sensor','luxSensor','weatherEntity','standbyWeather','standbyIndoor'];
     ids.forEach(function (id) { el(id).disabled = !enabled; });
     el('finish').disabled = el('btnSave').disabled = !enabled;
     el('studio').hidden = el('library').hidden = !enabled;
@@ -427,6 +453,36 @@
       list.forEach(function (s) {
         var suffix = domain === 'sensor' && s.state ? '  (' + s.state + ')' : '';
         fill(s.entityId, (aliases[s.entityId] || s.name) + ' · ' + s.entityId + suffix);
+        if (s.entityId === current) seen = true;
+      });
+      if (current && !seen) fill(current, '已保存 · ' + current);
+    }
+    sel.value = current || '';
+  }
+
+  var weatherText={sunny:'晴','clear-night':'晴',partlycloudy:'多云',cloudy:'阴',rainy:'雨',pouring:'雨',snowy:'雪','snowy-rainy':'雪',fog:'雾',hail:'冰雹',lightning:'雷雨','lightning-rainy':'雷雨',windy:'风','windy-variant':'风',exceptional:'异常'};
+  var tempSkip=['室外','outdoor','排气','排风','管温','pipe','热床','喷嘴','喷头','nozzle','bed','仓','chamber','模块','module','打印机','露点','dew','空调'];
+  var humSkip=['室外','outdoor','排气','管','pipe','仓','chamber','打印机','ams'];
+
+  // 天气下拉：空值 = 自动取第一个可用天气实体。
+  function fillWeather(sel, current) {
+    sel.innerHTML = '';
+    var fill = function (value, text) {
+      var op = document.createElement('option');
+      op.value = value;
+      op.textContent = text;
+      sel.appendChild(op);
+    };
+    fill('', '自动（第一个天气实体）');
+    var seen = false;
+    if (state.probe && state.probe.states) {
+      var list = state.probe.states.filter(function (s) { return s.domain === 'weather'; });
+      list.sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh'); });
+      list.forEach(function (s) {
+        var label = weatherText[String(s.state || '').toLowerCase()] || s.state || '';
+        var tail = label ? ' · ' + label : '';
+        if (typeof s.temperature === 'number') tail += ' ' + Math.round(s.temperature) + '°';
+        fill(s.entityId, (aliases[s.entityId] || s.name) + ' · ' + s.entityId + tail);
         if (s.entityId === current) seen = true;
       });
       if (current && !seen) fill(current, '已保存 · ' + current);
@@ -600,10 +656,58 @@
     }
     return p.order.map(function(i){return list[i]||{label:'—',status:'未绑定'};});
   }
+  function standbyNumText(v) {
+    v = Number(v);
+    return Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+  }
+  function standbyWeatherText(b) {
+    if (b.standbyWeather === false || !state.probe) return '';
+    var list = (state.probe.states || []).filter(function (s) {
+      return s.domain === 'weather' && s.state && s.state !== 'unknown' && s.state !== 'unavailable';
+    });
+    var s = null;
+    if (b.weatherEntity) {
+      if (b.weatherEntity.indexOf('weather.') !== 0) return '';
+      s = list.filter(function (x) { return x.entityId === b.weatherEntity; })[0] || null;
+    } else {
+      s = list.slice().sort(function (x, y) { return x.entityId < y.entityId ? -1 : 1; })[0] || null;
+    }
+    if (!s) return '';
+    var t = typeof s.temperature === 'number' ? Math.round(s.temperature) + '° ' : '';
+    return t + (weatherText[String(s.state).toLowerCase()] || s.state);
+  }
+  function standbyIndoorText(b) {
+    if (b.standbyIndoor === false || !state.probe) return '';
+    var list = state.probe.states || [];
+    var numeric = function (d) { return !!d && d.domain === 'sensor' && /^-?\d+(\.\d+)?$/.test(String(d.state)); };
+    var pick = function (id, dc, skip) {
+      if (id) {
+        var chosen = list.filter(function (x) { return x.entityId === id; })[0];
+        return numeric(chosen) ? chosen : null;
+      }
+      var cand = list.filter(function (d) { return numeric(d) && d.deviceClass === dc; })
+        .sort(function (x, y) { return x.entityId < y.entityId ? -1 : 1; });
+      for (var i = 0; i < cand.length; i++) {
+        var n = String(cand[i].name || '').toLowerCase(), bad = false;
+        for (var k = 0; k < skip.length; k++) if (n.indexOf(skip[k]) >= 0) { bad = true; break; }
+        if (!bad) return cand[i];
+      }
+      return null;
+    };
+    var t = pick(b.tempSensor, 'temperature', tempSkip);
+    var h = pick(b.humiditySensor, 'humidity', humSkip);
+    var parts = [];
+    if (t) parts.push(standbyNumText(t.state) + '°');
+    if (h) parts.push(standbyNumText(h.state) + '%');
+    return parts.length ? '室内 ' + parts.join(' · ') : '';
+  }
   function tickClock() {
-    var now=new Date();
+    var now=new Date(), b=collectBindings();
     el('clockTime').textContent=now.toTimeString().slice(0,5);
     el('clockDate').textContent=(now.getMonth()+1)+'月'+now.getDate()+'日　周'+'日一二三四五六'[now.getDay()];
+    var w=standbyWeatherText(b), ind=standbyIndoorText(b);
+    el('clockWeather').hidden=!w; el('clockWeather').textContent=w;
+    el('clockIndoor').hidden=!ind; el('clockIndoor').textContent=ind;
     el('clockFace').style.setProperty('--seconds',now.getSeconds()*6+'deg');
   }
   function titleFor(p,b) {return p.title || (p.kind==='home'? b.roomName : pageName(p));}
@@ -921,6 +1025,9 @@
   function applyBindings(b) {
     b = b || {};
     el('standby').value = String([0,30,60,180,300].indexOf(b.standbySeconds) >= 0 ? b.standbySeconds : 60);
+    el('standbyWeather').checked = b.standbyWeather !== false;
+    el('standbyIndoor').checked = b.standbyIndoor !== false;
+    fillWeather(el('weatherEntity'), b.weatherEntity || '');
     aliases = Object.assign(Object.create(null), b.aliases || {});
     home = Array.isArray(b.home) ? b.home.slice(0,4) : null;
     position = -1;
@@ -985,6 +1092,9 @@
     return {
       pages: JSON.parse(JSON.stringify(pages)),
       standbySeconds: Number(el('standby').value),
+      standbyWeather: !!el('standbyWeather').checked,
+      standbyIndoor: !!el('standbyIndoor').checked,
+      weatherEntity: v('weatherEntity'),
       roomName: (el('room').value || '').trim() || '客厅',
       lights: [v('light0'), v('light1'), v('light2'), v('light3')],
       climates: [v('climate'),v('climate1'),v('climate2'),v('climate3')].concat(extraClimate),

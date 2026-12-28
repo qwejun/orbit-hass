@@ -40,6 +40,7 @@ import com.orbit.hass.data.ConnKind
 import com.orbit.hass.data.EntityBindings
 import com.orbit.hass.data.HassRepository
 import com.orbit.hass.data.HassState
+import com.orbit.hass.data.StandbyInfo
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
@@ -529,7 +530,7 @@ class DialPagerView @JvmOverloads constructor(
         val b = repo.bindings.value
         syncPages(b.pages)
         if (standby) {
-            drawClock(canvas)
+            drawClock(canvas, states, b)
             return
         }
         val animating = animator != null || lightsAnim != null
@@ -626,7 +627,7 @@ class DialPagerView @JvmOverloads constructor(
             2 -> drawClimate(canvas, states, b, collect, out)
             3 -> drawMedia(canvas, states, b, collect, out)
             CLOCK -> {
-                drawClock(canvas)
+                drawClock(canvas, states, b)
                 if (collect) out.add(Hit("clock", cx, cy, dm(407f), dm(407f)) { setPage(startIndex, false) })
             }
             else -> drawEnv(canvas, states, b, collect, out)
@@ -808,7 +809,7 @@ class DialPagerView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- pages
 
-    private fun drawClock(canvas: Canvas) {
+    private fun drawClock(canvas: Canvas, states: Map<String, HassState>, b: EntityBindings) {
         val cal = Calendar.getInstance()
         val sec = cal.get(Calendar.SECOND)
         val angle = Math.toRadians((6 * sec - 90).toDouble())
@@ -841,6 +842,153 @@ class DialPagerView @JvmOverloads constructor(
         drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日   $day",
             cx, cy + dm(110f), dm(456f))
 
+        // 天气行：时间上方，图标 + 温度 + 中文状况；无天气实体或不可用时整行隐藏。
+        val weather = StandbyInfo.weather(states, b)
+        if (weather != null) {
+            setText(dm(30f), 0xFFE4EEF8.toInt(), 0.02f)
+            val tw = textPaint.measureText(weather.text)
+            val r = dm(20f)
+            val gap = dm(11f)
+            val left = cx - (r * 2 + gap + tw) / 2f
+            val midY = cy - dm(134f)
+            drawWeatherIcon(canvas, weather.code, left + r, midY, r)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(weather.text, left + r * 2 + gap, midY + dm(10.5f), textPaint)
+        }
+        // 室内温湿度行：日期下方，没有可用传感器数值时隐藏。
+        val indoor = StandbyInfo.indoor(states, b)
+        if (indoor != null) {
+            setText(dm(25f), C.TEXT2, 0.04f)
+            drawCentered(canvas, indoor, cx, cy + dm(164f), dm(460f))
+        }
+    }
+
+    private fun drawWeatherIcon(canvas: Canvas, code: String, x: Float, y: Float, r: Float) {
+        fill.shader = null
+        fill.style = Paint.Style.FILL
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        val sunC = 0xFFFFD27A.toInt()
+        val cloudC = 0xFFBBC9D8.toInt()
+        val rainC = 0xFF7CE7FF.toInt()
+        val snowC = 0xFFEAF4FF.toInt()
+
+        fun sunShape(sx: Float, sy: Float, sr: Float) {
+            fill.style = Paint.Style.FILL
+            fill.color = sunC
+            canvas.drawCircle(sx, sy, sr, fill)
+            stroke.style = Paint.Style.STROKE
+            stroke.strokeWidth = sr * 0.28f
+            stroke.strokeCap = Paint.Cap.ROUND
+            stroke.color = sunC
+            for (i in 0 until 8) {
+                val a = Math.toRadians((i * 45).toDouble())
+                val ux = cos(a).toFloat()
+                val uy = sin(a).toFloat()
+                canvas.drawLine(
+                    sx + ux * sr * 1.42f, sy + uy * sr * 1.42f,
+                    sx + ux * sr * 1.92f, sy + uy * sr * 1.92f, stroke
+                )
+            }
+        }
+
+        fun cloudShape(ccx: Float, ccy: Float, w: Float) {
+            fill.style = Paint.Style.FILL
+            fill.color = cloudC
+            canvas.drawCircle(ccx - w * 0.30f, ccy + w * 0.06f, w * 0.30f, fill)
+            canvas.drawCircle(ccx + w * 0.02f, ccy - w * 0.12f, w * 0.40f, fill)
+            canvas.drawCircle(ccx + w * 0.34f, ccy + w * 0.06f, w * 0.28f, fill)
+            canvas.drawRoundRect(
+                RectF(ccx - w * 0.56f, ccy + w * 0.04f, ccx + w * 0.58f, ccy + w * 0.32f),
+                w * 0.14f, w * 0.14f, fill
+            )
+        }
+
+        fun drops(count: Int, color: Int, round: Boolean, top: Float, bottom: Float) {
+            if (round) {
+                fill.style = Paint.Style.FILL
+                fill.color = color
+                for (i in 0 until count) {
+                    val dx = (i - (count - 1) / 2f) * r * 0.42f
+                    canvas.drawCircle(x + dx, y + top + r * 0.1f, r * 0.11f, fill)
+                }
+            } else {
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.strokeWidth = r * 0.14f
+                stroke.color = color
+                for (i in 0 until count) {
+                    val dx = (i - (count - 1) / 2f) * r * 0.42f
+                    canvas.drawLine(x + dx + r * 0.08f, y + top, x + dx - r * 0.06f, y + bottom, stroke)
+                }
+            }
+        }
+
+        when (code.lowercase(Locale.US)) {
+            "sunny" -> sunShape(x, y, r * 0.50f)
+            "clear-night" -> {
+                val big = Path().apply { addCircle(x, y, r * 0.62f, Path.Direction.CW) }
+                val cut = Path().apply { addCircle(x + r * 0.30f, y - r * 0.22f, r * 0.52f, Path.Direction.CW) }
+                val moon = Path().apply { op(big, cut, Path.Op.DIFFERENCE) }
+                fill.style = Paint.Style.FILL
+                fill.color = sunC
+                canvas.drawPath(moon, fill)
+            }
+            "partlycloudy" -> {
+                sunShape(x - r * 0.34f, y - r * 0.30f, r * 0.34f)
+                cloudShape(x + r * 0.14f, y + r * 0.18f, r * 1.22f)
+            }
+            "rainy", "pouring" -> {
+                cloudShape(x, y - r * 0.22f, r * 1.5f)
+                drops(if (code.equals("pouring", true)) 4 else 3, rainC, false, r * 0.34f, r * 0.80f)
+            }
+            "snowy", "snowy-rainy" -> {
+                cloudShape(x, y - r * 0.22f, r * 1.5f)
+                drops(3, snowC, true, r * 0.46f, r * 0.8f)
+            }
+            "lightning", "lightning-rainy" -> {
+                cloudShape(x, y - r * 0.30f, r * 1.5f)
+                val bolt = Path().apply {
+                    moveTo(x + r * 0.10f, y + r * 0.10f)
+                    lineTo(x - r * 0.24f, y + r * 0.56f)
+                    lineTo(x + r * 0.02f, y + r * 0.56f)
+                    lineTo(x - r * 0.12f, y + r * 0.94f)
+                    lineTo(x + r * 0.30f, y + r * 0.42f)
+                    lineTo(x + r * 0.04f, y + r * 0.42f)
+                    close()
+                }
+                fill.style = Paint.Style.FILL
+                fill.color = sunC
+                canvas.drawPath(bolt, fill)
+            }
+            "fog" -> {
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.strokeWidth = r * 0.16f
+                stroke.color = cloudC
+                // 三长一短错开排布
+                canvas.drawLine(x - r * 0.78f, y - r * 0.40f, x + r * 0.78f, y - r * 0.40f, stroke)
+                canvas.drawLine(x - r * 0.52f, y, x + r * 0.90f, y, stroke)
+                canvas.drawLine(x - r * 0.90f, y + r * 0.40f, x + r * 0.78f, y + r * 0.40f, stroke)
+                canvas.drawLine(x - r * 0.30f, y + r * 0.74f, x + r * 0.44f, y + r * 0.74f, stroke)
+            }
+            "hail" -> {
+                cloudShape(x, y - r * 0.24f, r * 1.5f)
+                drops(3, snowC, true, r * 0.46f, r * 0.8f)
+            }
+            "windy", "windy-variant" -> {
+                stroke.style = Paint.Style.STROKE
+                stroke.strokeCap = Paint.Cap.ROUND
+                stroke.strokeWidth = r * 0.16f
+                stroke.color = cloudC
+                canvas.drawLine(x - r * 0.85f, y - r * 0.36f, x + r * 0.55f, y - r * 0.36f, stroke)
+                canvas.drawLine(x - r * 0.70f, y + r * 0.04f, x + r * 0.85f, y + r * 0.04f, stroke)
+                canvas.drawLine(x - r * 0.30f, y + r * 0.44f, x + r * 0.62f, y + r * 0.44f, stroke)
+                val curl = RectF(x + r * 0.35f, y - r * 0.62f, x + r * 0.85f, y - r * 0.12f)
+                canvas.drawArc(curl, -100f, 230f, false, stroke)
+            }
+            else -> cloudShape(x, y, r * 1.5f)
+        }
     }
 
     private fun drawTouchFeedback(canvas: Canvas) {

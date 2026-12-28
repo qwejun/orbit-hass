@@ -192,7 +192,13 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
                     code = cfg.code,
                     err = cfg.error,
                     sameAccount = username == repo.settings.authUser && code == pin && code.isNotEmpty(),
-                    states = (states.value ?: emptyList()).map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state, com.orbit.hass.data.DeviceFunctions.options(it)) }
+                    states = (states.value ?: emptyList()).map {
+                        ProbeState(
+                            it.entityId, it.friendlyName, it.domain, it.state, com.orbit.hass.data.DeviceFunctions.options(it),
+                            temperature = if (it.domain == "weather") it.attrNumber("temperature") else null,
+                            deviceClass = it.attrString("device_class")
+                        )
+                    }
                 )
                 o.addProperty("authMode", "password")
                 o.addProperty("username", username)
@@ -251,6 +257,8 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
                 addProperty("domain", s.domain)
                 addProperty("typeName", DeviceCatalog.names[s.domain] ?: s.domain)
                 addProperty("state", s.state)
+                if (s.domain == "weather" && s.temperature != null) addProperty("temperature", s.temperature)
+                if (!s.deviceClass.isNullOrBlank()) addProperty("deviceClass", s.deviceClass)
                 if (sameAccount && resolvedUrl == repo.settings.baseUrl) {
                     val live = repo.states.value[s.entityId]
                     if (s.domain == "climate" && live != null) {
@@ -331,6 +339,9 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
         val o = JsonObject()
         o.addProperty("roomName", b.roomName)
         o.addProperty("standbySeconds", b.standbySeconds)
+        o.addProperty("standbyWeather", b.standbyWeather)
+        o.addProperty("standbyIndoor", b.standbyIndoor)
+        o.addProperty("weatherEntity", b.weatherEntity)
         o.add("pages", Gson().toJsonTree(b.pages))
         o.add("home", b.home?.let { slots -> JsonArray().apply { slots.forEach { addNullable(this, it) } } } ?: JsonNull.INSTANCE)
         o.add("aliases", JsonObject().apply { b.aliases.forEach { (id, name) -> addProperty(id, name) } })
@@ -372,6 +383,11 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             }
             return out
         }
+        fun bool(k: String, fallback: Boolean): Boolean {
+            val v = j.get(k) ?: return fallback
+            if (!v.isJsonPrimitive || !v.asJsonPrimitive.isBoolean) return fallback
+            return v.asBoolean
+        }
         val previous = repo.bindings.value
         val favorites = if (j.has("favorites")) j.getAsJsonArray("favorites").mapNotNull {
             it.takeIf { v -> v.isJsonPrimitive }?.asString?.takeIf { id -> id.contains('.') }
@@ -389,6 +405,9 @@ class WebConfigServer(private val context: Context, private val repo: HassReposi
             favorites = favorites,
             pages = if (j.has("pages")) requireNotNull(DialPage.read(j.get("pages"))) else previous.pages,
             standbySeconds = StandbyTimer.decode(j.get("standbySeconds"), previous.standbySeconds),
+            standbyWeather = bool("standbyWeather", previous.standbyWeather),
+            standbyIndoor = bool("standbyIndoor", previous.standbyIndoor),
+            weatherEntity = if (j.has("weatherEntity")) str("weatherEntity")?.takeIf { it.contains('.') } else previous.weatherEntity,
             roomName = str("roomName") ?: d.roomName,
             lights = list("lights", 4),
             climate = legacy?.takeIf { l -> climates.none { it == l } && blankets.none { it == l } },

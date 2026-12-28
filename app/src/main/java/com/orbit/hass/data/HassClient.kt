@@ -33,7 +33,10 @@ data class ProbeState(
     val name: String,
     val domain: String,
     val state: String,
-    val functions: List<DialFunction> = emptyList()
+    val functions: List<DialFunction> = emptyList(),
+    // 天气实体带当前温度；传感器带 device_class，供网页端选择与待机预览
+    val temperature: Double? = null,
+    val deviceClass: String? = null
 )
 
 data class LoginResult(
@@ -243,7 +246,13 @@ class HassClient(rawBaseUrl: String, val token: String, val insecureTls: Boolean
                     val cfg = c.getConfig()
                     if (cfg.ok) {
                         val states = c.getStates()
-                        val list = states.value?.map { ProbeState(it.entityId, it.friendlyName, it.domain, it.state, DeviceFunctions.options(it)) } ?: emptyList()
+                        val list = states.value?.map {
+                            ProbeState(
+                                it.entityId, it.friendlyName, it.domain, it.state, DeviceFunctions.options(it),
+                                temperature = if (it.domain == "weather") it.attrNumber("temperature") else null,
+                                deviceClass = it.attrString("device_class")
+                            )
+                        } ?: emptyList()
                         return ProbeResult(
                             ok = true,
                             resolvedUrl = base,

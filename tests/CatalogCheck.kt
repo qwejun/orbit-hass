@@ -154,4 +154,28 @@ fun main() {
     println("PASS: home slots, alias-independent room filter, unassigned, type intersection")
     println("PASS: alias persistence, search, domain filter, order, missing entities")
     println("PASS: offline, unknown domains, lights, media, covers, selectors, climate limits")
+    fun st(id: String, state: String, attrs: String = "{}") = HassState(id, state, JsonParser.parseString(attrs).asJsonObject)
+    val env = listOf(
+        st("sensor.bedroom_t", "21", """{"device_class":"temperature","unit_of_measurement":"°C","friendly_name":"卧室 温湿度传感器 温度"}"""),
+        st("sensor.bedroom_h", "45.5", """{"device_class":"humidity","unit_of_measurement":"%","friendly_name":"卧室 温湿度传感器 湿度"}"""),
+        st("sensor.ac_outdoor", "28.9", """{"device_class":"temperature","unit_of_measurement":"°C","friendly_name":"空调 室外环境温度"}"""),
+        st("sensor.offline_t", "unavailable", """{"device_class":"temperature","friendly_name":"卫生间 温度"}"""),
+        st("weather.home", "partlycloudy", """{"temperature":23.6,"friendly_name":"天气"}""")
+    ).associateBy { it.entityId }
+    check(StandbyInfo.weather(env, EntityBindings())?.code == "partlycloudy")
+    check(StandbyInfo.weather(env, EntityBindings())?.text == "24° 多云")
+    check(StandbyInfo.weather(env, EntityBindings(standbyWeather = false)) == null)
+    check(StandbyInfo.weather(env, EntityBindings(weatherEntity = "weather.missing")) == null)
+    val rain = env + ("weather.rain" to st("weather.rain", "pouring", """{"temperature":18.0}"""))
+    check(StandbyInfo.weather(rain, EntityBindings(weatherEntity = "weather.rain"))?.text == "18° 雨")
+    check(StandbyInfo.indoor(env, EntityBindings()) == "室内 21° · 45.5%")
+    check(StandbyInfo.indoor(env, EntityBindings(standbyIndoor = false)) == null)
+    check(StandbyInfo.indoor(env, EntityBindings(tempSensor = "sensor.offline_t", humiditySensor = "sensor.offline_t")) == null)
+    val noTemp = env + ("sensor.bedroom_t" to st("sensor.bedroom_t", "unavailable", """{"device_class":"temperature"}"""))
+    check(StandbyInfo.indoor(noTemp, EntityBindings()) == "室内 45.5%")
+    val noWeather = env - "weather.home"
+    check(StandbyInfo.weather(noWeather, EntityBindings()) == null)
+    check(StandbyInfo.indoor(noWeather, EntityBindings()) == "室内 21° · 45.5%")
+    println("PASS: standby weather, indoor sensors, auto-skip outdoor, toggles, missing entities")
 }
+

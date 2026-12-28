@@ -126,9 +126,10 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { repo.rooms.collect { if (!dial.inStandby) dial.invalidate(); library.refresh() } }
-                launch { repo.states.collect { if (!dial.inStandby) dial.invalidate(); library.refresh() } }
-                launch { repo.connection.collect { syncVoice(); if (!dial.inStandby) dial.invalidate(); library.refresh() } }
+                // 待机时钟也显示天气和室内温湿度，状态变化时待机状态下同样要重绘
+                launch { repo.rooms.collect { dial.invalidate(); library.refresh() } }
+                launch { repo.states.collect { dial.invalidate(); library.refresh() } }
+                launch { repo.connection.collect { syncVoice(); dial.invalidate(); library.refresh() } }
                 launch { repo.bindings.collect { overlay.refreshQuick(); dial.invalidate(); library.refresh() } }
                 launch {
                     repo.events.collect {

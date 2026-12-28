@@ -9,6 +9,10 @@ data class EntityBindings(
     val favorites: List<String> = emptyList(),
     val pages: List<DialPage> = DialPage.defaults(),
     val standbySeconds: Int = StandbyTimer.DEFAULT,
+    // 时钟待机页：天气与室内温湿度。null 天气实体表示自动取第一个可用天气实体
+    val standbyWeather: Boolean = true,
+    val standbyIndoor: Boolean = true,
+    val weatherEntity: String? = null,
     val roomName: String = "客厅",
     val lights: List<String?> = listOf(null, null, null, null),
     val climate: String? = null,

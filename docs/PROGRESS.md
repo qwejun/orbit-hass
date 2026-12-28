@@ -1,14 +1,15 @@
 # Orbit 开发进度与交接
 
-**1.7.0 开发版 · versionCode 29 · 2026-12-27**
+**1.8.0 开发版 · versionCode 30 · 2026-12-28**
 
-目前可交付源码和未签名测试包。圆屏快捷设置和免触唤醒已写入 APK。本轮还没有收到 29 版真机回执，实际拾音、语音控制、播报及翻页残影仍待确认。已收到的最近一轮完整真机结果是 1.5.1 的 H1–H5。
+目前可交付源码和未签名测试包。1.8.0 在时钟待机页加入天气与室内温湿度，并可在手机网页开关、选择实体。30 版已完成本地回归与真机自测（天气用模拟 HA，室内温湿度用真实 HA 及模拟传感器，首触 0 请求）。1.7.0 的 Q1、S1、S2、S3、S4、V0 已通过，仅 V1 待现场同意开麦后验证。
 
 | 快速入口 | 用途 |
 | --- | --- |
-| [开发分支](https://github.com/qwejun/orbit-hass/tree/orbit-1.7.0) · [应用源码基线 9c4e1f2](https://github.com/qwejun/orbit-hass/commit/9c4e1f2b73564ac548aaae7df25553355966d2eb) | 包括从 1.4.0 到 1.7.0 的累积改动。主分支尚未合并 |
-| [29 版测试包和留言](https://github.com/qwejun/orbit-hass/issues/1#issuecomment-8117631337) · [签名与验收单](DEVICE-1.7.0.md) | 设备端用原密钥在本地签名，可直接覆盖旧版。签名冲突时停下报告，保留原数据 |
-| [S1–S4 详细步骤](DEVICE-1.6.0.md) · [真机回执](https://github.com/qwejun/orbit-hass/issues/1) | 直接在 29 版补测，报告实际版本号 |
+| [开发分支](https://github.com/qwejun/orbit-hass/tree/orbit-1.8.0) | 包含从 1.4.0 到 1.8.0 的累积改动。主分支尚未合并 |
+| [30 版验收单](DEVICE-1.8.0.md) | 待机天气与室内温湿度的网页编辑、圆屏显示和持久化检查项 |
+| [测试包与留言](https://github.com/qwejun/orbit-hass/issues/1) · [1.7.0 签名与验收单](DEVICE-1.7.0.md) | 设备端用原密钥在本地签名，可直接覆盖旧版。签名冲突时停下报告，保留原数据 |
+| [S1–S4 详细步骤](DEVICE-1.6.0.md) · [真机回执](https://github.com/qwejun/orbit-hass/issues/1) | 1.7.0 回执已归档，V1 仍待现场验证 |
 | [设备与部署](DEVICE.md) · [版本记录](CHANGELOG.md) · [离线交互演示](Orbit-1.7.0-voice-demo.html) | 演示需下载 HTML 后在浏览器打开，自动循环，不采音、不联网 |
 
 <details>
