@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -37,8 +38,6 @@ class VoiceView(context: Context) : View(context) {
     // 时钟页上方没有状态胶囊，图标更靠上；其余页面避让顶部状态胶囊。
     private val mic = RectF(370f, 94f, 430f, 154f)
     private var onClock = false
-    private val mute = RectF(204f, 582f, 382f, 652f)
-    private val dismiss = RectF(418f, 582f, 596f, 652f)
     private val orbit = RectF(48f, 48f, 752f, 752f)
     private val blue = 0xFF70DDFF.toInt()
     private val violet = 0xFFB9AAFF.toInt()
@@ -52,6 +51,7 @@ class VoiceView(context: Context) : View(context) {
     private var caption: StaticLayout? = null
     private var level = 0f
     private var smoothed = 0f
+    private var floor = 0f
     private var target = 0
     private var longFired = false
     private val full get() = phase == "listening" || phase == "thinking" || phase == "reply"
@@ -84,6 +84,7 @@ class VoiceView(context: Context) : View(context) {
             longFired = false
             removeCallbacks(longPress)
             smoothed = 0f
+            floor = 0f
         }
         this.phase = phase
         this.text = text
@@ -104,12 +105,12 @@ class VoiceView(context: Context) : View(context) {
             }
         }
         contentDescription = when {
-            full -> "$message，轻点按钮操作"
+            full -> "$message，轻点空白处关闭"
             phase == "waiting" -> "语音待命，轻点开始说话，长按关闭麦克风"
             phase == "connecting" -> "正在连接语音"
             else -> "$message，轻点重试，长按关闭麦克风"
         }
-        if (full) caption = layoutCaption(message)
+        if (full && phase != "listening") caption = layoutCaption(message)
         invalidate()
     }
 
@@ -188,8 +189,16 @@ class VoiceView(context: Context) : View(context) {
         val accent = if (listening) blue else if (thinking) violet else mint
         val title = if (listening) "正在聆听" else if (thinking) "正在思考" else "语音回复"
         val t = (SystemClock.uptimeMillis() % 120000L) / 1000f
-        smoothed += (level - smoothed) * if (level > smoothed) .5f else .16f
-        val energy = if (listening) sqrt(smoothed) else 0f
+        // 自适应底噪：静音时底噪快速跟随，说话时缓慢上升，电平按相对底噪的分贝数映射到柱高
+        smoothed += (level - smoothed) * if (level > smoothed) .5f else .15f
+        if (listening) {
+            floor = if (floor <= 0f) smoothed
+            else if (smoothed < floor) floor + (smoothed - floor) * .25f
+            else floor + (smoothed - floor) * .0015f
+            floor = floor.coerceAtLeast(1e-5f)
+        }
+        val db = if (listening && floor > 0f) 20f * log10((smoothed / floor).coerceAtLeast(1e-6f)) else 0f
+        val energy = ((db - 4f) / 26f).coerceIn(0f, 1f)
         fill(0xFF070B12.toInt())
         canvas.drawColor(paint.color)
         paint.shader = background
@@ -207,35 +216,26 @@ class VoiceView(context: Context) : View(context) {
             stroke(accent, 3.5f + energy * 2f)
             canvas.drawArc(orbit, angle, length, false, paint)
         }
-        label(canvas, title, 400f, 147f, 25f, accent)
-        val amplitude = if (listening) 12f + 63f * energy else if (thinking) 26f else 17f
-        for (i in -19..19) {
-            val envelope = 1f - abs(i) / 20f
-            val ripple = sin(t * 6f - i * .47f) * sin(t * 3f + i * .73f)
-            val height = 3f + amplitude * envelope * (.25f + .75f * abs(ripple))
-            stroke(accent, 6.5f)
-            paint.alpha = (80f + 175f * envelope).toInt()
-            val x = 400f + i * 11f
-            canvas.drawLine(x, 252f - height, x, 252f + height, paint)
+        if (listening) {
+            // 聆听中不显示文字，正中只画波形；柱高只跟随真实采集到的声音电平，静音时是一条细线
+            for (i in -24..24) {
+                val envelope = 1f - abs(i) / 25f
+                val shape = 0.62f + 0.38f * abs(sin(i * 1.9f))
+                val height = 2f + 96f * energy * envelope * shape
+                stroke(accent, 7f)
+                paint.alpha = if (energy > 0.02f) (70f + 185f * envelope * (0.35f + 0.65f * energy)).toInt() else 55
+                val x = 400f + i * 11.5f
+                canvas.drawLine(x, 400f - height, x, 400f + height, paint)
+            }
+        } else {
+            label(canvas, title, 400f, 147f, 25f, accent)
+            caption?.let {
+                canvas.save()
+                canvas.translate(400f - it.width / 2f, 420f - it.height / 2f)
+                it.draw(canvas)
+                canvas.restore()
+            }
         }
-        caption?.let {
-            canvas.save()
-            canvas.translate(400f - it.width / 2f, 437f - it.height / 2f)
-            it.draw(canvas)
-            canvas.restore()
-        }
-        drawButton(canvas, mute, "关闭麦克风", red)
-        drawButton(canvas, dismiss, if (phase == "reply") "返回" else "取消", accent)
-    }
-
-    private fun drawButton(canvas: Canvas, rect: RectF, title: String, color: Int) {
-        fill(color)
-        paint.alpha = 22
-        canvas.drawRoundRect(rect, 35f, 35f, paint)
-        stroke(color, 1.5f)
-        paint.alpha = 110
-        canvas.drawRoundRect(rect, 35f, 35f, paint)
-        label(canvas, title, rect.centerX(), rect.centerY(), 23f, color)
     }
 
     private fun hit(event: MotionEvent): Int {
@@ -243,11 +243,7 @@ class VoiceView(context: Context) : View(context) {
         val x = (event.x - width / 2f) / scale + 400f
         val y = (event.y - height / 2f) / scale + 400f
         if (!full) return if (x in mic.left - 8f..mic.right + 8f && y in mic.top - 8f..mic.bottom + 8f) 1 else 0
-        return when {
-            mute.contains(x, y) -> 1
-            dismiss.contains(x, y) -> 2
-            else -> 0
-        }
+        return 2
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -284,7 +280,7 @@ class VoiceView(context: Context) : View(context) {
 
     override fun performClick(): Boolean {
         super.performClick()
-        if (full) onMute?.invoke() else onListen?.invoke()
+        if (full) onDismiss?.invoke() else onListen?.invoke()
         return true
     }
 
