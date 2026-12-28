@@ -47,6 +47,7 @@ class VoiceController(
     private var identity = ""
     private var consent = prefs.getString("account", null)
     private var allowed = false
+    private var lastProblem = ""
     val busy get() = phase == "listening" || phase == "thinking" || phase == "reply"
     val enabled get() = repo.isConfigured && consent != null && consent == account()
     var speech: Boolean
@@ -54,11 +55,23 @@ class VoiceController(
         set(value) { prefs.edit().putBoolean("speech", value).apply() }
 
     init {
+        view.onListen = { onMicTap() }
         view.onMute = {
             setEnabled(false)
             Toast.makeText(context, "麦克风已关闭", Toast.LENGTH_SHORT).show()
         }
         view.onDismiss = { dismiss() }
+    }
+
+    // Mic button: waiting starts a command right away, error retries the connection.
+    private fun onMicTap() {
+        when (phase) {
+            "waiting" -> if (session?.startListening() != true) connect()
+            "error" -> {
+                lastProblem = ""
+                connect()
+            }
+        }
     }
 
     // A new server or user must not inherit a different household's permission.
@@ -87,7 +100,7 @@ class VoiceController(
         allowed = foreground
         if (clock != isClock) {
             clock = isClock
-            view.show(phase, message, 0f, clock)
+            view.show(phase, message, 0f)
         }
         if (!foreground || !enabled || repo.connection.value.kind != ConnKind.CONNECTED) {
             if (active) stop()
@@ -102,7 +115,7 @@ class VoiceController(
     private fun show(state: String, text: String = "", level: Float = 0f) {
         phase = state
         message = text
-        view.show(state, text, level, clock)
+        view.show(state, text, level)
     }
 
     private fun connect() {
@@ -135,6 +148,7 @@ class VoiceController(
             is Signal.Ready -> {
                 clearTimer()
                 attempt = 0
+                lastProblem = ""
                 show("waiting", signal.keyword)
                 if (!recording) {
                     recording = true
@@ -142,7 +156,7 @@ class VoiceController(
                         if (!enabled || !allowed || repo.connection.value.kind != ConnKind.CONNECTED) stop()
                         else {
                             session?.accept(bytes)
-                            if (phase == "listening") view.show(phase, message, level, clock)
+                            if (phase == "listening") view.show(phase, message, level)
                         }
                     }, { problem(it, false) })
                 }
@@ -195,6 +209,10 @@ class VoiceController(
     private fun problem(reason: String, retry: Boolean) {
         disconnect()
         show("error", reason)
+        if (reason != lastProblem) {
+            lastProblem = reason
+            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+        }
         if (retry && active) {
             attempt = (attempt + 1).coerceAtMost(5)
             timer(1000L shl attempt) { connect() }

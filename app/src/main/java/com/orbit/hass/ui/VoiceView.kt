@@ -14,21 +14,26 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Non-modal mic status on the dial, modal speech feedback only after a wake event. */
+/**
+ * Non-modal mic button on the dial, modal speech feedback only after wake word or a tap.
+ * Tap = start listening now, long press = turn the microphone off.
+ */
 class VoiceView(context: Context) : View(context) {
+    var onListen: (() -> Unit)? = null
     var onMute: (() -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val type = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F8FF.toInt() }
-    private val badge = RectF()
+    private val mic = RectF(510f, 688f, 570f, 748f)
     private val mute = RectF(204f, 582f, 382f, 652f)
     private val dismiss = RectF(418f, 582f, 596f, 652f)
     private val orbit = RectF(48f, 48f, 752f, 752f)
@@ -41,31 +46,38 @@ class VoiceView(context: Context) : View(context) {
         null, Shader.TileMode.CLAMP)
     private var phase = "off"
     private var text = ""
-    private var clock = false
-    private var badgeText = ""
     private var caption: StaticLayout? = null
     private var level = 0f
     private var smoothed = 0f
     private var target = 0
+    private var longFired = false
     private val full get() = phase == "listening" || phase == "thinking" || phase == "reply"
     private val scale get() = min(width, height) / 800f
+    private val longPress = Runnable {
+        if (target == 1 && !full) {
+            longFired = true
+            onMute?.invoke()
+        }
+    }
 
     init {
         visibility = GONE
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         isClickable = true
+        isLongClickable = true
     }
 
-    fun show(phase: String, text: String, level: Float, clock: Boolean) {
+    fun show(phase: String, text: String, level: Float) {
         this.level = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
-        if (this.phase == phase && this.text == text && this.clock == clock) return
+        if (this.phase == phase && this.text == text) return
         if (this.phase != phase) {
             target = 0
+            longFired = false
+            removeCallbacks(longPress)
             smoothed = 0f
         }
         this.phase = phase
         this.text = text
-        this.clock = clock
         visibility = if (phase == "off") GONE else VISIBLE
         caption = null
         if (phase == "off") {
@@ -82,17 +94,13 @@ class VoiceView(context: Context) : View(context) {
                 else -> "语音不可用"
             }
         }
-        contentDescription = "$message，轻点关闭麦克风"
-        if (full) {
-            caption = layoutCaption(message)
-        } else {
-            // Clear the connection chip at y=91, nodes at y=233 and bottom scene pills.
-            val y = if (clock) 585f else 155f
-            type.textSize = 19f
-            badgeText = TextUtils.ellipsize(message.replace('\n', ' '), type, 171f, TextUtils.TruncateAt.END).toString()
-            val half = (type.measureText(badgeText) + 65f) / 2f
-            badge.set(400f - half, y - 22f, 400f + half, y + 22f)
+        contentDescription = when {
+            full -> "$message，轻点按钮操作"
+            phase == "waiting" -> "语音待命，轻点开始说话，长按关闭麦克风"
+            phase == "connecting" -> "正在连接语音"
+            else -> "$message，轻点重试，长按关闭麦克风"
         }
+        if (full) caption = layoutCaption(message)
         invalidate()
     }
 
@@ -125,19 +133,21 @@ class VoiceView(context: Context) : View(context) {
             drawResponse(canvas)
             // The waiting indicator stays static. Only animate while a visible turn is active.
             if (isShown && windowVisibility == VISIBLE) postInvalidateDelayed(40L)
-        } else drawBadge(canvas)
+        } else drawMicButton(canvas)
         canvas.restore()
     }
 
     private fun fill(color: Int) {
         paint.style = Paint.Style.FILL
         paint.color = color
+        paint.alpha = 255
     }
 
     private fun stroke(color: Int, width: Float) {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = width
         paint.color = color
+        paint.alpha = 255
     }
 
     private fun label(canvas: Canvas, value: String, x: Float, y: Float, size: Float, color: Int) {
@@ -146,25 +156,25 @@ class VoiceView(context: Context) : View(context) {
         canvas.drawText(value, x, y - (type.ascent() + type.descent()) / 2f, type)
     }
 
-    private fun drawBadge(canvas: Canvas) {
+    private fun drawMicButton(canvas: Canvas) {
         val color = when (phase) {
             "waiting" -> blue
             "connecting" -> 0xFFB4CBE6.toInt()
             else -> red
         }
-        fill(if (phase == "error") 0xFF301E25.toInt() else 0xFF102638.toInt())
-        canvas.drawRoundRect(badge, 22f, 22f, paint)
+        fill(if (phase == "error") 0xCC2A1A20.toInt() else 0xCC0E1B2A.toInt())
+        canvas.drawOval(mic, paint)
         stroke(color, 1.4f)
-        paint.alpha = 135
-        canvas.drawRoundRect(badge, 22f, 22f, paint)
-        val x = badge.left + 26f
-        val y = badge.centerY()
-        stroke(color, 2.4f)
-        canvas.drawRoundRect(x - 4f, y - 11f, x + 4f, y + 3f, 4f, 4f, paint)
-        canvas.drawArc(x - 8f, y - 9f, x + 8f, y + 7f, 0f, 180f, false, paint)
-        canvas.drawLine(x, y + 7f, x, y + 11f, paint)
-        if (phase == "error") canvas.drawLine(x - 11f, y - 10f, x + 10f, y + 10f, paint)
-        label(canvas, badgeText, badge.centerX() + 14f, y, 19f, color)
+        paint.alpha = 150
+        canvas.drawOval(mic, paint)
+        val x = mic.centerX()
+        val y = mic.centerY()
+        stroke(color, 2.6f)
+        if (phase == "connecting") paint.alpha = 140
+        canvas.drawRoundRect(x - 5f, y - 12f, x + 5f, y + 4f, 5f, 5f, paint)
+        canvas.drawArc(x - 11f, y - 10f, x + 11f, y + 10f, 0f, 180f, false, paint)
+        canvas.drawLine(x, y + 10f, x, y + 15f, paint)
+        if (phase == "error") canvas.drawLine(x - 14f, y - 13f, x + 14f, y + 13f, paint)
     }
 
     private fun drawResponse(canvas: Canvas) {
@@ -227,7 +237,7 @@ class VoiceView(context: Context) : View(context) {
         if (scale <= 0f || phase == "off") return 0
         val x = (event.x - width / 2f) / scale + 400f
         val y = (event.y - height / 2f) / scale + 400f
-        if (!full) return if (x in badge.left..badge.right && abs(y - badge.centerY()) <= 28f) 1 else 0
+        if (!full) return if (x in mic.left - 8f..mic.right + 8f && y in mic.top - 8f..mic.bottom + 8f) 1 else 0
         return when {
             mute.contains(x, y) -> 1
             dismiss.contains(x, y) -> 2
@@ -239,15 +249,27 @@ class VoiceView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 target = hit(event)
+                if (target == 1 && !full) {
+                    longFired = false
+                    removeCallbacks(longPress)
+                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
                 return full || target != 0
             }
-            MotionEvent.ACTION_MOVE -> if (hit(event) != target) target = 0
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> target = 0
+            MotionEvent.ACTION_MOVE -> if (hit(event) != target) {
+                target = 0
+                removeCallbacks(longPress)
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                target = 0
+                removeCallbacks(longPress)
+            }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
                 val action = target
                 target = 0
                 if (action == hit(event)) when (action) {
-                    1 -> performClick()
+                    1 -> if (!longFired) performClick()
                     2 -> onDismiss?.invoke()
                 }
             }
@@ -257,8 +279,16 @@ class VoiceView(context: Context) : View(context) {
 
     override fun performClick(): Boolean {
         super.performClick()
-        onMute?.invoke()
+        if (full) onMute?.invoke() else onListen?.invoke()
         return true
+    }
+
+    override fun performLongClick(): Boolean {
+        if (!full && onMute != null) {
+            onMute?.invoke()
+            return true
+        }
+        return super.performLongClick()
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {

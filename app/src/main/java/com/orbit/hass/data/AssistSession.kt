@@ -39,6 +39,7 @@ class AssistSession(
     private var requestId = 1
     private var handler = -1
     private var woke = false
+    private var manual = false
     private var audioBytes = 0
     private var transcript = ""
     private var answer = ""
@@ -126,6 +127,7 @@ class AssistSession(
         queued.clear()
         handler = -1
         woke = false
+        manual = false
         transcript = ""
         answer = ""
         url = null
@@ -135,6 +137,49 @@ class AssistSession(
 
     fun resumeAfterAnswer() {
         if (phase == Phase.ANSWER) ready()
+    }
+
+    /**
+     * Tap-to-talk: skip the wake word and let HA listen for a command right away.
+     * Returns false when a turn is already in progress.
+     */
+    fun startListening(): Boolean {
+        if (phase != Phase.IDLE && phase != Phase.OPENING && phase != Phase.VERIFYING) return false
+        if (phase != Phase.IDLE) {
+            // Drop the in-flight wake word run; its events carry the old id and are ignored.
+            val old = requestId
+            send(JsonObject().apply {
+                addProperty("type", "unsubscribe_events")
+                addProperty("id", ++requestId)
+                addProperty("subscription", old)
+            })
+        }
+        gate.clear()
+        queued.clear()
+        handler = -1
+        woke = true
+        manual = true
+        transcript = ""
+        answer = ""
+        url = null
+        audioBytes = 0
+        phase = Phase.OPENING
+        notify(Signal.Listening)
+        send(JsonObject().apply {
+            addProperty("id", ++requestId)
+            addProperty("type", "assist_pipeline/run")
+            addProperty("pipeline", pipeline)
+            addProperty("start_stage", "stt")
+            addProperty("end_stage", if (tts) "tts" else "intent")
+            addProperty("timeout", 60)
+            if (System.nanoTime() - lastAnswer in 1L..60_000_000_000L)
+                conversation?.let { addProperty("conversation_id", it) }
+            add("input", JsonObject().apply {
+                addProperty("sample_rate", 16000)
+                addProperty("timeout", 3)
+            })
+        })
+        return true
     }
 
     fun accept(pcm: ByteArray) {
@@ -189,6 +234,15 @@ class AssistSession(
         audioBytes += pcm.size
     }
 
+    private fun flushQueued() {
+        val pending = queued.toList()
+        queued.clear()
+        for (frame in pending) {
+            if (socket == null) break
+            binary(frame)
+        }
+    }
+
     private fun abortUnmatched() {
         val old = requestId
         send(JsonObject().apply {
@@ -212,12 +266,7 @@ class AssistSession(
             }
             "wake_word-start" -> if (phase == Phase.OPENING && handler >= 0) {
                 phase = Phase.VERIFYING
-                val pending = queued.toList()
-                queued.clear()
-                for (frame in pending) {
-                    if (socket == null) break
-                    binary(frame)
-                }
+                flushQueued()
             }
             "wake_word-end" -> if (phase == Phase.VERIFYING) {
                 val detected = data.obj("wake_word_output")?.str("wake_word_id")
@@ -230,7 +279,14 @@ class AssistSession(
                 audioBytes = 0
                 notify(Signal.Listening)
             }
-            "stt-start" -> if (!woke) fail("唤醒验证失败", false)
+            "stt-start" -> if (woke) {
+                // Tap-to-talk runs start at the STT stage and never emit wake_word-start.
+                if (phase == Phase.OPENING && handler >= 0) {
+                    phase = Phase.COMMAND
+                    audioBytes = 0
+                    flushQueued()
+                }
+            } else fail("唤醒验证失败", false)
             "stt-vad-end" -> if (phase == Phase.COMMAND) processing()
             "stt-end" -> if (woke) {
                 transcript = data.obj("stt_output")?.str("text")?.take(360).orEmpty()
@@ -261,7 +317,7 @@ class AssistSession(
             "wake-engine-missing", "wake-provider-missing" -> fail("唤醒引擎不可用", false)
             "stt-provider-missing", "stt-provider-unsupported-metadata" -> fail("请检查语音识别", false)
             "stt-no-text-recognized" -> if (woke) {
-                answer = "没听清，请重新唤醒"
+                answer = if (manual) "没听清，请再说一次" else "没听清，请重新唤醒"
                 finish()
             } else ready(true)
             "tts-not-supported", "tts-failed", "tts-provider-missing" -> {
