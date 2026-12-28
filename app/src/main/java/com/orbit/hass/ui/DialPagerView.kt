@@ -11,7 +11,6 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
@@ -821,7 +820,6 @@ class DialPagerView @JvmOverloads constructor(
         val sec = cal.get(Calendar.SECOND)
         val headDeg = sec * 6f - 90f
         val ringR = dm(338f)
-        val ring = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.shader = null
@@ -829,27 +827,25 @@ class DialPagerView @JvmOverloads constructor(
         stroke.color = 0x1F8BBBE4
         canvas.drawCircle(cx, cy, ringR, stroke)
 
-        // 流星拖尾：整段圆弧用 SweepGradient 连续插值（按绝对角度预计算透明度），消除分段拼接的色阶与接缝
+        // 流星拖尾：沿圆弧由尾到头铺一串渐细渐淡的圆点。
+        // 不用 SweepGradient——本机硬件加速画布上该着色器不生效，整段尾巴会直接消失。
+        // 每 0.5° 一个点（间距约 3px，小于中段直径），相邻圆点重叠后连成平滑光带。
         val tailDeg = 82f
-        val tailStart = headDeg - tailDeg
-        val steps = 180 // 每 2° 一个色标，平方曲线在整段上平滑过渡
-        val colors = IntArray(steps)
-        for (i in 0 until steps) {
-            val ang = i * 360f / steps
-            val d = ((headDeg - ang) % 360f + 360f) % 360f
-            val k = if (d <= tailDeg) 1f - d / tailDeg else 0f
-            colors[i] = argb(k * k, C.ACCENT2)
+        val dots = 164
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        for (i in dots downTo 0) {                      // 由尾到头绘制，头部点压在最上层
+            val t = i / dots.toFloat()                  // 0 = 头部，1 = 尾端
+            val a = Math.toRadians((headDeg - tailDeg * t).toDouble())
+            val k = 1f - t
+            fill.color = argb(k * k, C.ACCENT2)
+            canvas.drawCircle(cx + ringR * cos(a).toFloat(), cy + ringR * sin(a).toFloat(),
+                dm(0.8f + 2f * k), fill)
         }
-        stroke.shader = SweepGradient(cx, cy, colors, null)
-        stroke.strokeWidth = dm(3.6f)
-        canvas.drawArc(ring, tailStart, tailDeg, false, stroke)
-        stroke.shader = null
-
-        // 头部光点：由外到内三层柔光 + 白色高光芯
+        // 头部光点：由外到内两层柔光 + 高光芯
         val angle = Math.toRadians(headDeg.toDouble())
         val px = cx + ringR * cos(angle).toFloat()
         val py = cy + ringR * sin(angle).toFloat()
-        fill.style = Paint.Style.FILL
         fill.shader = RadialGradient(px, py, dm(40f), 0x2E5EDBFF, 0x005EDBFF, Shader.TileMode.CLAMP)
         canvas.drawCircle(px, py, dm(40f), fill)
         fill.shader = RadialGradient(px, py, dm(24f), 0xAA5EDBFF.toInt(), 0x005EDBFF, Shader.TileMode.CLAMP)
@@ -860,18 +856,19 @@ class DialPagerView @JvmOverloads constructor(
         fill.color = 0xFFFFFFFF.toInt()
         canvas.drawCircle(px, py, dm(3f), fill)
 
+        // 纵向节奏：天气主行(-188) → 副信息(-126) → 时间(基线 +36) → 日期(+104) → 室内(+172)
         setText(dm(164f), C.TEXT, 0.01f, 3)
         drawCentered(canvas, String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY),
-            cal.get(Calendar.MINUTE)), cx, cy + dm(33f), dm(565f))
+            cal.get(Calendar.MINUTE)), cx, cy + dm(36f), dm(565f))
         val day = C.WEEK[cal.get(Calendar.DAY_OF_WEEK) - 1]
         setText(dm(26f), C.LABEL, 0.08f)
         drawCentered(canvas, "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 · $day",
-            cx, cy + dm(108f), dm(456f))
+            cx, cy + dm(104f), dm(456f))
 
         // 天气主行：图标 + 温度状况 + 今日高低温（实体不带高低温属性时只显示主行）
         val weather = StandbyInfo.weather(states, b)
         if (weather != null) {
-            val midY = cy - dm(168f)
+            val midY = cy - dm(188f)
             val iconR = dm(24f)
             val gap = dm(11f)
             val gap2 = dm(13f)
@@ -900,13 +897,13 @@ class DialPagerView @JvmOverloads constructor(
         if (weather != null && weather.details.isNotEmpty()) {
             val detail = weather.details[(sec / 5) % weather.details.size]
             setText(dm(20f), C.TEXT2, 0.06f)
-            drawCentered(canvas, detail, cx, cy - dm(118f), dm(330f))
+            drawCentered(canvas, detail, cx, cy - dm(126f), dm(330f))
         }
         // 室内温湿度行：日期下方，没有可用传感器数值时隐藏。
         val indoor = StandbyInfo.indoor(states, b)
         if (indoor != null) {
             setText(dm(26f), C.TEXT2, 0.04f)
-            drawCentered(canvas, indoor, cx, cy + dm(166f), dm(460f))
+            drawCentered(canvas, indoor, cx, cy + dm(172f), dm(460f))
         }
     }
 
