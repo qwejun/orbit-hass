@@ -52,6 +52,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -192,7 +193,6 @@ class DialPagerView @JvmOverloads constructor(
         hits = emptyList()
         glows.clear()
         homeShownAt = 0L
-        cellBounceKey = null
     }
 
     private var offset = 0f
@@ -270,6 +270,8 @@ class DialPagerView @JvmOverloads constructor(
         if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
         homeShownAt = 0L
         if (t != pageIndex) {
+            stopHomeFling()
+            homeScroll = 0f
             collapseLightsImmediate()
             vacProgramsOpen = false
         }
@@ -318,6 +320,8 @@ class DialPagerView @JvmOverloads constructor(
         dismissPicker()
         vacProgramsOpen = false
         resetTouch()
+        stopHomeFling()
+        homeScroll = 0f
         collapseLightsImmediate()
         homeShownAt = 0L
         setPage(startIndex, false)
@@ -438,6 +442,7 @@ class DialPagerView @JvmOverloads constructor(
         old?.cancel()
         collapseLightsImmediate()
         offset = pageIndex.toFloat()
+        stopHomeFling()
         resetTouch()
         super.onDetachedFromWindow()
     }
@@ -463,15 +468,22 @@ class DialPagerView @JvmOverloads constructor(
                     .minByOrNull { if (it.key == "hub" || it.key == "backdrop") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
                 downHit = hit
                 pressedKey = hit?.key
-                if (hit?.key?.startsWith("hc:") == true) {
-                    cellBounceKey = null
-                    cellPressAt = event.eventTime
-                }
                 pressedId = deviceFor(pressedKey)
                 val st = repo.states.value[pressedId]
                 pressedState = st?.state
                 pressTime = event.eventTime
-                drag = DialDrag(st?.takeIf { repo.connection.value.kind == ConnKind.CONNECTED && !lightsExpanded })
+                val scrollable = page == 0 && pageCount > 1
+                drag = DialDrag(
+                    if (scrollable) null else st?.takeIf { repo.connection.value.kind == ConnKind.CONNECTED && !lightsExpanded },
+                    allowScroll = scrollable
+                )
+                if (scrollable) {
+                    stopHomeFling()
+                    homeScrollStart = homeScroll
+                    scrollLastY = event.y
+                    scrollLastAt = event.eventTime
+                    scrollTrackVel = 0f
+                }
                 if (hit != null) {
                     longPressAction = longPressFor(hit)
                     if (longPressAction != null) handler.postDelayed(longPressRunnable, HOLD_MS)
@@ -487,6 +499,20 @@ class DialPagerView @JvmOverloads constructor(
                     longPressAction = null
                     pressedKey = null
                 }
+                if (motion.mode == DialDrag.Mode.SCROLL) {
+                    val raw = homeScrollStart - motion.scrollDy
+                    val m = homeScrollMax
+                    homeScroll = when {
+                        raw < 0f -> raw * 0.35f
+                        raw > m -> m + (raw - m) * 0.35f
+                        else -> raw
+                    }
+                    val dt = (event.eventTime - scrollLastAt).coerceAtLeast(1L)
+                    val inst = -(event.y - scrollLastY) / dt / u
+                    scrollTrackVel = scrollTrackVel * 0.5f + inst * 0.5f
+                    scrollLastY = event.y
+                    scrollLastAt = event.eventTime
+                }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     when (motion.mode) {
                         DialDrag.Mode.PRESS -> {
@@ -499,6 +525,16 @@ class DialPagerView @JvmOverloads constructor(
                                 if (page == 2 && downInCircle && climateItems().size > 1) stepClimate(step)
                                 else setPage(pageIndex + step)
                             } else if (animator == null && offset != pageIndex.toFloat()) setPage(pageIndex)
+                        }
+                        DialDrag.Mode.SCROLL -> {
+                            val idle = event.eventTime - scrollLastAt > 90
+                            val v = if (idle) 0f else scrollTrackVel.coerceIn(-3.2f, 3.2f)
+                            val m = homeScrollMax
+                            val outOfBounds = homeScroll < 0f || homeScroll > m
+                            if (outOfBounds || abs(v) > 0.05f) {
+                                homeScrollVel = if (outOfBounds) 0f else v
+                                startHomeFling()
+                            }
                         }
                         DialDrag.Mode.DIM -> {
                             val id = deviceFor(downHit?.key)
@@ -516,6 +552,8 @@ class DialPagerView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (animator == null && offset != pageIndex.toFloat()) setPage(pageIndex)
+                homeScroll = homeScroll.coerceIn(0f, homeScrollMax)
+                stopHomeFling()
                 resetTouch()
             }
         }
@@ -523,13 +561,14 @@ class DialPagerView @JvmOverloads constructor(
         return true
     }
 
+    private fun startHomeFling() {
+        handler.removeCallbacks(homeFling)
+        homeFlingLast = 0L
+        handler.post(homeFling)
+    }
+
     private fun endPress() {
         handler.removeCallbacks(longPressRunnable)
-        val k = pressedKey
-        if (k != null && k.startsWith("hc:")) {
-            cellBounceKey = k
-            cellBounceAt = SystemClock.uptimeMillis()
-        }
         pressedKey = null
         longPressAction = null
     }
@@ -1381,7 +1420,7 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
-    // ---------------------------------------------------- home overview: honeycomb
+    // ---------------------------------------------------- home overview: glass list
 
     private data class HomeCell(
         val key: String,
@@ -1395,9 +1434,53 @@ class DialPagerView @JvmOverloads constructor(
     )
 
     private var homeShownAt = 0L
-    private var cellPressAt = 0L
-    private var cellBounceKey: String? = null
-    private var cellBounceAt = 0L
+    // 首页玻璃列表的纵向滚动（800 坐标）
+    private var homeScroll = 0f
+    private var homeScrollMax = 0f
+    private var homeScrollStart = 0f
+    private var homeScrollVel = 0f
+    private var scrollLastY = 0f
+    private var scrollLastAt = 0L
+    private var scrollTrackVel = 0f
+    private var homeFlingLast = 0L
+    private val homeFling = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            if (homeFlingLast == 0L) homeFlingLast = now
+            val dt = (now - homeFlingLast).coerceIn(1L, 32L).toFloat()
+            homeFlingLast = now
+            val max = homeScrollMax
+            if (homeScroll < 0f || homeScroll > max) {
+                val target = homeScroll.coerceIn(0f, max)
+                homeScroll += (target - homeScroll) * (1f - 0.78f.pow(dt / 16f))
+                homeScrollVel = 0f
+                if (abs(homeScroll - target) < 0.4f) homeScroll = target
+            } else {
+                homeScroll += homeScrollVel * dt
+                homeScrollVel *= 0.90f.pow(dt / 16f)
+                if (homeScroll < 0f || homeScroll > max) {
+                    homeScroll = homeScroll.coerceIn(0f, max)
+                    homeScrollVel = 0f
+                }
+            }
+            invalidate()
+            val busy = homeScroll in 0.4f..(max - 0.4f) && abs(homeScrollVel) > 0.02f
+            if (busy || homeScroll < 0f || homeScroll > max) {
+                handler.postDelayed(this, 16L)
+            } else {
+                homeScroll = homeScroll.coerceIn(0f, max)
+                homeScrollVel = 0f
+                homeFlingLast = 0L
+                invalidate()
+            }
+        }
+    }
+
+    private fun stopHomeFling() {
+        handler.removeCallbacks(homeFling)
+        homeScrollVel = 0f
+        homeFlingLast = 0L
+    }
 
     private fun mix(c1: Int, c2: Int, t: Float): Int {
         fun ch(shift: Int): Int {
@@ -1472,25 +1555,6 @@ class DialPagerView @JvmOverloads constructor(
         return out
     }
 
-    /** 蜂窝行分布：每行最多 5 个，宽行放中间，适配圆屏。 */
-    private fun honeycombRows(n: Int): List<Int> {
-        if (n <= 0) return emptyList()
-        if (n <= 5) return listOf(n)
-        if (n <= 10) return listOf((n + 1) / 2, n / 2)
-        if (n <= 15) {
-            val mid = min(5, n - 4)
-            val rest = n - mid
-            return listOf((rest + 1) / 2, mid, rest / 2)
-        }
-        val rowCount = (n + 4) / 5
-        val base = n / rowCount
-        val extra = n % rowCount
-        val sizes = IntArray(rowCount) { base }
-        val order = (0 until rowCount).sortedBy { abs(it - (rowCount - 1) / 2f) }
-        for (k in 0 until extra) sizes[order[k]]++
-        return sizes.toList()
-    }
-
     private fun onHomeCellTap(cell: HomeCell) {
         // 圆里是设备名：点开进设备详情，里面再用开关/模式等按钮操作
         when (cell.id) {
@@ -1506,80 +1570,110 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
-    /** Apple Watch 蜂窝圆：球面渐变 + 顶部高光弧 + 激活柔光，按压回弹由调用方缩放。 */
-    private fun drawHomeCell(
+    /** 首页玻璃列表行：与房间页/设备库胶囊同一材质语言（深色玻璃 + 细描边 + 单色图标），仅开启时按类型色点亮。 */
+    private fun drawHomeRow(
         canvas: Canvas,
         cell: HomeCell,
-        x: Float,
         y: Float,
-        radius: Float,
-        glow: Float,
-        scale: Float
+        width: Float,
+        alpha: Float,
+        pressed: Boolean
     ) {
-        if (scale <= 0.02f) return
-        val r = radius * scale
+        if (alpha <= 0.01f) return
+        fun fc(color: Int, a: Float = 1f): Int =
+            argb(((color ushr 24) / 255f * alpha * a).coerceIn(0f, 1f), color)
         val online = cell.online
-        val base = if (online) cell.color else 0xFF3C444F.toInt()
+        val on = online && cell.active
         val white = 0xFFFFFFFF.toInt()
-        val black = 0xFF000000.toInt()
+        val color = cell.color
+        val sc = if (pressed) 0.972f else 1f
+        val w = width * sc
+        val h = dm(54f) * sc
+        val rect = RectF(cx - w / 2f, y - h / 2f, cx + w / 2f, y + h / 2f)
+        val rad = h / 2f
 
-        if (online && glow > 0.01f) {
-            fill.style = Paint.Style.FILL
-            fill.shader = RadialGradient(
-                x, y, r * 1.72f,
-                intArrayOf(argb(0.34f * glow, mix(base, white, 0.25f)), argb(0.10f * glow, base), 0x00000000),
-                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(x, y, r * 1.72f, fill)
-        }
-
-        fill.style = Paint.Style.FILL
-        fill.shader = RadialGradient(
-            x - r * 0.34f, y - r * 0.42f, r * 1.85f,
-            intArrayOf(
-                mix(base, white, if (online) 0.44f else 0.26f),
-                if (online && cell.active) mix(base, white, 0.10f) else base,
-                mix(base, black, if (online) 0.46f else 0.30f)
-            ),
-            floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(x, y, r, fill)
         fill.shader = null
+        fill.style = Paint.Style.FILL
+        if (on) {
+            fill.color = fc(color, 0.08f)
+            val g = dm(5f)
+            canvas.drawRoundRect(RectF(rect.left - g, rect.top - g, rect.right + g, rect.bottom + g),
+                rad + g, rad + g, fill)
+        }
+        fill.color = when {
+            on -> fc(color, 0.10f)
+            pressed -> fc(white, 0.11f)
+            online -> fc(white, 0.055f)
+            else -> fc(white, 0.03f)
+        }
+        canvas.drawRoundRect(rect, rad, rad, fill)
 
         stroke.shader = null
         stroke.style = Paint.Style.STROKE
-        stroke.strokeCap = Paint.Cap.ROUND
-        stroke.strokeWidth = (r * 0.045f).coerceAtLeast(1f)
-        stroke.color = if (online) 0x4DFFFFFF else 0x1FFFFFFF
-        canvas.drawCircle(x, y, r - stroke.strokeWidth / 2f, stroke)
+        stroke.strokeWidth = dm(1.2f)
+        stroke.color = when {
+            on -> fc(color, 0.46f)
+            online -> fc(white, 0.13f)
+            else -> fc(white, 0.07f)
+        }
+        canvas.drawRoundRect(rect, rad, rad, stroke)
 
-        val inset = r * 0.075f
-        val oval = RectF(x - r + inset, y - r + inset, x + r - inset, y + r - inset)
-        stroke.strokeWidth = (r * 0.08f).coerceAtLeast(1.2f)
-        stroke.color = if (online) 0x5CFFFFFF else 0x24FFFFFF
-        canvas.drawArc(oval, 198f, 78f, false, stroke)
-        stroke.strokeWidth = (r * 0.06f).coerceAtLeast(1f)
-        stroke.color = if (online) 0x26000000 else 0x1A000000
-        canvas.drawArc(oval, 28f, 96f, false, stroke)
-
-        val fg = if (online) 0xFFF7FBFF.toInt() else 0xFF78838F.toInt()
-        val isz = r * 0.62f
-        val iconCy = y - r * 0.20f
+        // 左侧图标圆
+        val ir = dm(19f)
+        val ix = rect.left + dm(13f) + ir
+        fill.color = if (on) fc(color, 0.20f) else fc(white, 0.07f)
+        canvas.drawCircle(ix, y, ir, fill)
+        val glyphColor = when {
+            on -> fc(color, 0.95f)
+            online -> fc(C.LABEL, 0.92f)
+            else -> fc(0xFF5F6B78.toInt(), 0.9f)
+        }
+        val isz = dm(21f)
         if (cell.special != 0) {
-            drawCellGlyph(canvas, cell.special, x, iconCy, isz, fg)
+            drawCellGlyph(canvas, cell.special, ix, y, isz, glyphColor)
         } else if (cell.iconRes != null) {
             val d = icon(cell.iconRes)
             if (d != null) {
-                DrawableCompat.setTint(d, fg)
+                DrawableCompat.setTint(d, glyphColor)
                 d.setBounds(
-                    (x - isz / 2f).roundToInt(), (iconCy - isz / 2f).roundToInt(),
-                    (x + isz / 2f).roundToInt(), (iconCy + isz / 2f).roundToInt()
+                    (ix - isz / 2f).roundToInt(), (y - isz / 2f).roundToInt(),
+                    (ix + isz / 2f).roundToInt(), (y + isz / 2f).roundToInt()
                 )
                 d.draw(canvas)
             }
         }
-        setText((r * 0.31f).coerceAtLeast(11f), if (online) 0xFFF4F9FF.toInt() else 0xFF8792A0.toInt(), 0.01f, 1)
-        drawCentered(canvas, cell.name, x, y + r * 0.58f, r * 1.66f)
+
+        // 右侧状态（带小圆点）
+        val status = when {
+            !online -> "离线"
+            on -> "已开"
+            else -> "已关"
+        }
+        setText(dm(14f), when {
+            on -> fc(color, 0.92f)
+            online -> fc(C.TEXT2, 0.95f)
+            else -> fc(C.TEXT3, 0.9f)
+        }, 0f, if (on) 1 else 0)
+        val sw = textPaint.measureText(status)
+        val fm = textPaint.fontMetrics
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(status, rect.right - dm(17f) - sw, y - (fm.ascent + fm.descent) / 2f, textPaint)
+        if (on) {
+            fill.color = fc(color, 0.95f)
+            canvas.drawCircle(rect.right - dm(17f) - sw - dm(10f), y, dm(3.2f), fill)
+        }
+
+        // 设备名
+        val nameLeft = ix + ir + dm(12f)
+        val nameMax = (rect.right - dm(17f) - sw - (if (on) dm(19f) else 0f) - dm(14f) - nameLeft).coerceAtLeast(dm(30f))
+        setText(dm(18f), if (online) fc(if (on) C.TEXT else 0xFFDCE6F0.toInt(), 0.97f) else fc(0xFF8C98A6.toInt(), 0.92f), 0.01f, 1)
+        val nfm = textPaint.fontMetrics
+        val name = if (textPaint.measureText(cell.name) > nameMax) {
+            TextUtils.ellipsize(cell.name, textPaint, nameMax, TextUtils.TruncateAt.END).toString()
+        } else cell.name
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(name, nameLeft, y - (nfm.ascent + nfm.descent) / 2f, textPaint)
+        textPaint.textAlign = Paint.Align.CENTER
     }
 
     private fun drawCellGlyph(canvas: Canvas, special: Int, x: Float, y: Float, size: Float, color: Int) {
@@ -1647,22 +1741,23 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
-    private fun drawHomeOfflineHeader(canvas: Canvas, yOffset: Float, count: Int) {
+    private data class HomeRow(val cell: HomeCell?, val header: String?)
+
+    private fun drawHomeSection(canvas: Canvas, label: String, yOffset: Float, alpha: Float) {
         val y = cy + dm(yOffset)
-        val label = "离线 · $count"
-        setText(dm(14.5f), 0xFF7C8896.toInt(), 0.16f, 1)
+        setText(dm(13.5f), argb(0.82f * alpha, 0xFF7C8896.toInt()), 0.16f, 1)
+        drawCentered(canvas, label, cx, y + dm(4.8f), dm(220f))
         val tw = textPaint.measureText(label)
-        drawCentered(canvas, label, cx, y, dm(240f))
-        fill.style = Paint.Style.FILL
         fill.shader = null
-        fill.color = 0x1FFFFFFF
+        fill.style = Paint.Style.FILL
+        fill.color = argb(0.11f * alpha, 0xFFFFFFFF.toInt())
         val lineH = dm(1.4f)
         val gap = dm(10f)
-        val len = dm(36f)
-        canvas.drawRoundRect(RectF(cx - tw / 2f - gap - len, y - dm(4.4f) - lineH / 2f,
-            cx - tw / 2f - gap, y - dm(4.4f) + lineH / 2f), lineH / 2f, lineH / 2f, fill)
-        canvas.drawRoundRect(RectF(cx + tw / 2f + gap, y - dm(4.4f) - lineH / 2f,
-            cx + tw / 2f + gap + len, y - dm(4.4f) + lineH / 2f), lineH / 2f, lineH / 2f, fill)
+        val len = dm(44f)
+        canvas.drawRoundRect(RectF(cx - tw / 2f - gap - len, y - lineH / 2f,
+            cx - tw / 2f - gap, y + lineH / 2f), lineH / 2f, lineH / 2f, fill)
+        canvas.drawRoundRect(RectF(cx + tw / 2f + gap, y - lineH / 2f,
+            cx + tw / 2f + gap + len, y + lineH / 2f), lineH / 2f, lineH / 2f, fill)
     }
 
     private fun drawOverview(
@@ -1695,104 +1790,87 @@ class DialPagerView @JvmOverloads constructor(
             appear = 100000f
         }
 
-        fun appearScale(idx: Int): Float {
-            if (!stable) return 1f
-            val t = ((appear - idx * 30f) / 420f).coerceIn(0f, 1f)
-            if (t <= 0f) return 0f
-            val m = t - 1f
-            return 1f + 2.70158f * m * m * m + 1.70158f * m * m
-        }
+        val rowW = 428f
+        val rowH = 54f
+        val gap = 7f
+        val rowStep = rowH + gap
+        val headerH = 38f
+        val listTop = -272f
+        val listBottom = 240f
+        val viewH = listBottom - listTop
 
-        fun pressScaleOf(key: String): Float {
-            if (pressedKey == key) {
-                val t = ((now - cellPressAt) / 110f).coerceIn(0f, 1f)
-                if (t < 1f) postInvalidateOnAnimation()
-                return 1f - 0.11f * (1f - (1f - t) * (1f - t))
-            }
-            if (cellBounceKey == key) {
-                val t = ((now - cellBounceAt) / 430f).coerceIn(0f, 1f)
-                if (t < 1f) {
-                    postInvalidateOnAnimation()
-                    return 1f - 0.11f * (1f - t) * (1f - t) *
-                        cos((t * 3.4f * 3.14159f).toDouble()).toFloat()
-                }
-                cellBounceKey = null
-            }
-            return 1f
+        val rows = ArrayList<HomeRow>()
+        if (online.isNotEmpty()) {
+            rows.add(HomeRow(null, "在线 · ${online.size}"))
+            online.forEach { rows.add(HomeRow(it, null)) }
         }
-
-        val rowsO = honeycombRows(online.size)
-        val rowsA = honeycombRows(offline.size)
-        val gapL = 6f
-        val headerL = 22f
-        val k = 0.78f
-        val availL = 478f
-        val denom = (if (rowsO.isEmpty()) 0f else 2f + (rowsO.size - 1) * 1.732f) +
-            (if (rowsA.isEmpty()) 0f else k * (2f + (rowsA.size - 1) * 1.732f))
-        val gapTerms = (if (rowsO.isEmpty()) 0f else (rowsO.size - 1) * 0.866f * gapL) +
-            (if (rowsA.isEmpty()) 0f else (rowsA.size - 1) * 0.866f * gapL * k)
-        val headerReserve = if (rowsA.isEmpty()) 0f else headerL + 4f
-        val maxCols = maxOf(rowsO.maxOrNull() ?: 0, rowsA.maxOrNull() ?: 0)
-        val cap = if (maxCols >= 5) 59f else 66f
-        val Rl = ((availL - gapTerms - headerReserve) / denom).coerceIn(30f, cap)
-        val R2 = Rl * k
-        val stepO = 0.866f * (2f * Rl + gapL)
-        val stepA = 0.866f * (2f * R2 + gapL)
-        val onlineH = if (rowsO.isEmpty()) 0f else 2f * Rl + (rowsO.size - 1) * stepO
-        val offH = if (rowsA.isEmpty()) 0f else 2f * R2 + (rowsA.size - 1) * stepA
-        val totalH = onlineH + headerReserve + offH
-        var cur = 3f - totalH / 2f
-
-        val rpxO = dm(Rl)
-        val rpxA = dm(R2)
-        var animIndex = 0
-        var onlineOffset = 0
-        for (ri in rowsO.indices) {
-            val count = rowsO[ri]
-            val rowCy = cur + Rl + ri * stepO
-            val step = 2f * Rl + gapL
-            val shift = if (count <= 4 && ri > 0 && rowsO[ri - 1] == count) step * 0.5f else 0f
-            for (ci in 0 until count) {
-                val cell = online.getOrNull(onlineOffset + ci)
-                if (cell == null) continue
-                val px = cx + dm((ci - (count - 1) / 2f) * step + shift)
-                val py = cy + dm(rowCy)
-                val g = if (cell.special == 0) glow(cell.key, cell.active) else if (cell.active) 1f else 0f
-                val sc = appearScale(animIndex) * pressScaleOf(cell.key)
-                drawHomeCell(canvas, cell, px, py, rpxO, g, sc)
-                if (collect) {
-                    out.add(Hit(cell.key, px, py, rpxO * 1.05f, rpxO * 1.05f) { onHomeCellTap(cell) })
-                }
-                animIndex++
-            }
-            onlineOffset += count
-        }
-        cur += onlineH
         if (offline.isNotEmpty()) {
-            drawHomeOfflineHeader(canvas, cur + 15f, offline.size)
-            cur += headerL + 4f
-            var offIdx = 0
-            for (ri in rowsA.indices) {
-                val count = rowsA[ri]
-                val rowCy = cur + R2 + ri * stepA
-                val step = 2f * R2 + gapL
-                val shift = if (count <= 4 && ri > 0 && rowsA[ri - 1] == count) step * 0.5f else 0f
-                for (ci in 0 until count) {
-                    val cell = offline.getOrNull(offIdx + ci)
-                    if (cell == null) continue
-                    val px = cx + dm((ci - (count - 1) / 2f) * step + shift)
-                    val py = cy + dm(rowCy)
-                    val sc = appearScale(animIndex) * pressScaleOf(cell.key)
-                    drawHomeCell(canvas, cell, px, py, rpxA, 0f, sc)
-                    if (collect) {
-                        out.add(Hit(cell.key, px, py, rpxA * 1.08f, rpxA * 1.08f) { onHomeCellTap(cell) })
-                    }
-                    animIndex++
+            rows.add(HomeRow(null, "离线 · ${offline.size}"))
+            offline.forEach { rows.add(HomeRow(it, null)) }
+        }
+        var contentH = 0f
+        for (r in rows) contentH += if (r.cell == null) headerH else rowStep
+        contentH -= gap
+
+        val maxScroll = (contentH - viewH).coerceAtLeast(0f)
+        homeScrollMax = maxScroll
+        val viewCenter = (listTop + listBottom) / 2f
+        val y0 = if (contentH <= viewH) viewCenter - contentH / 2f else (listTop - homeScroll)
+
+        canvas.save()
+        canvas.clipRect(0f, cy + dm(listTop - 5f), cx * 2f, cy + dm(listBottom + 5f))
+        var yc = y0
+        var animIdx = 0
+        for (r in rows) {
+            val cell = r.cell
+            if (cell == null) {
+                drawHomeSection(canvas, r.header ?: "", yc + headerH / 2f, 1f)
+                yc += headerH
+                continue
+            }
+            val cyRow = cy + dm(yc + rowH / 2f)
+            if (cyRow > cy + dm(listTop - rowH) && cyRow < cy + dm(listBottom + rowH)) {
+                val t = if (stable) ((appear - animIdx * 16f) / 280f).coerceIn(0f, 1f) else 1f
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                drawHomeRow(canvas, cell, cyRow + dm((1f - eased) * 10f), dm(rowW), eased, pressedKey == cell.key)
+                if (collect && t > 0.35f) {
+                    out.add(Hit(cell.key, cx, cyRow, dm(rowW / 2f), dm(rowH / 2f + 2f)) { onHomeCellTap(cell) })
                 }
-                offIdx += count
+            }
+            yc += rowStep
+            animIdx++
+        }
+        canvas.restore()
+
+        // 上下渐隐遮罩，避免列表行被视口硬切
+        if (contentH > viewH) {
+            val topA = 0xFF131A24.toInt()
+            val botA = 0xFF0F151D.toInt()
+            fill.shader = LinearGradient(0f, cy + dm(listTop - 5f), 0f, cy + dm(listTop + 26f),
+                intArrayOf(topA, topA and 0x00FFFFFF), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+            fill.style = Paint.Style.FILL
+            canvas.drawRect(cx - dm(226f), cy + dm(listTop - 5f), cx + dm(226f), cy + dm(listTop + 26f), fill)
+            fill.shader = LinearGradient(0f, cy + dm(listBottom - 26f), 0f, cy + dm(listBottom + 5f),
+                intArrayOf(botA and 0x00FFFFFF, botA), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawRect(cx - dm(226f), cy + dm(listBottom - 26f), cx + dm(226f), cy + dm(listBottom + 5f), fill)
+            fill.shader = null
+            // 细滚动指示条
+            if (maxScroll > 0f) {
+                val trackX = cx + dm(222f)
+                val trackTop = cy + dm(listTop + 8f)
+                val trackH = dm(viewH - 16f)
+                val thumbH = (trackH * viewH / contentH).coerceAtLeast(dm(26f))
+                val frac = (homeScroll / maxScroll).coerceIn(0f, 1f)
+                fill.color = 0x1FFFFFFF
+                canvas.drawRoundRect(RectF(trackX - dm(1.6f), trackTop, trackX + dm(1.6f), trackTop + trackH),
+                    dm(1.6f), dm(1.6f), fill)
+                fill.color = 0x55FFFFFF
+                canvas.drawRoundRect(RectF(trackX - dm(1.6f), trackTop + (trackH - thumbH) * frac,
+                    trackX + dm(1.6f), trackTop + (trackH - thumbH) * frac + thumbH), dm(1.6f), dm(1.6f), fill)
             }
         }
-        if (stable && appear < (cells.size - 1) * 30f + 430f) postInvalidateOnAnimation()
+
+        if (stable && appear < rows.size * 16f + 320f) postInvalidateOnAnimation()
         drawHomeLibrary(canvas, 270f, collect, out)
     }
 
