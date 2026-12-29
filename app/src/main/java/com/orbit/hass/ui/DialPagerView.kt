@@ -1511,6 +1511,7 @@ class DialPagerView @JvmOverloads constructor(
     ) {
         val rows = ids.mapIndexedNotNull { i, id -> if (id == null) null else Triple(i, id, states[id]) }
         val onCount = rows.count { it.third?.state == "on" }
+        val allOffline = rows.isNotEmpty() && rows.none { DeviceCatalog.available(it.third) }
 
         val panelW = dm(408f)
         val headerH = dm(60f)
@@ -1545,7 +1546,15 @@ class DialPagerView @JvmOverloads constructor(
         val headerBase = top + dm(37f)
         setText(dm(15.2f), C.ON_LABEL, 0.05f, 1)
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(if (repo.connection.value.kind != ConnKind.CONNECTED) "$prefix · 未连接" else if (rows.isEmpty()) "$prefix · 未绑定" else "$prefix · $onCount 盏已开", hx, headerBase, textPaint)
+        canvas.drawText(
+            when {
+                repo.connection.value.kind != ConnKind.CONNECTED -> "$prefix · 未连接"
+                rows.isEmpty() -> "$prefix · 未绑定"
+                allOffline -> if (prefix == "灯光") "灯光 · 离线" else "$prefix · 灯光离线"
+                else -> "$prefix · $onCount 盏已开"
+            },
+            hx, headerBase, textPaint
+        )
         textPaint.textAlign = Paint.Align.CENTER
 
         // 收起 pill
@@ -1725,6 +1734,7 @@ class DialPagerView @JvmOverloads constructor(
         val connected = repo.connection.value.kind == ConnKind.CONNECTED
         val lightIds = roomLightIds(spec)
         val lights = lightIds.mapNotNull { states[it] }
+        val availLights = lights.filter { DeviceCatalog.available(it) }
         val onLights = lights.filter { connected && it.state == "on" }
 
         if (lightsExpanded || lightsT > 0.001f) {
@@ -1741,6 +1751,7 @@ class DialPagerView @JvmOverloads constructor(
             when {
                 !connected -> "未连接"
                 lights.isEmpty() -> "未绑定"
+                availLights.isEmpty() -> "灯光离线"
                 else -> "${onLights.size} 盏已开"
             },
             cx, cy - dm(4f), dm(250f)
