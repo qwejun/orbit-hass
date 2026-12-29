@@ -508,7 +508,9 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun longPressFor(hit: Hit): (() -> Unit)? {
-        if (hit.key == "hub" || hit.key == "chip") return { listener?.onOpenSettings() }
+        if (hit.key == "chip") return { listener?.onOpenSettings() }
+        // 灯光页中心是「灯光 · N 盏已开」的展开/收起按钮，长按不弹设置（避免误触跳全屏）
+        if (hit.key == "hub") return if (page == 1) null else ({ listener?.onOpenSettings() })
         if (page == 6 && hit.key.startsWith("fn:")) {
             val spec = pages[pageIndex]
             val slot = hit.key.substringAfter(':').substringBefore(':').toInt()
@@ -523,7 +525,8 @@ class DialPagerView @JvmOverloads constructor(
             return {
                 val id = repo.bindings.value.lights.getOrNull(idx)
                 val st = id?.let { repo.states.value[it] }
-                if (st != null) cycleBrightness(st) else listener?.onOpenSettings()
+                if (st != null) cycleBrightness(st)
+                else listener?.onToast(if (id == null) "未绑定灯光" else "灯光暂不可用")
             }
         }
         if (page == 1 && hit.key.startsWith("r")) {
@@ -660,7 +663,8 @@ class DialPagerView @JvmOverloads constructor(
         val cursor = if (travel > 0) 15f - travel * 16f else 45f - travel * 16f
         for (i in 0 until 60) {
             // 12 点方位（正上方）不画刻度：那一根竖线在时钟页顶上像多出来的“1”，整圈也不缺它
-            if (i == 0) continue
+            // 6 点方位让位给麦克风小图标（底部页点下方），同样不画
+            if (i == 0 || i == 30) continue
             val deg = i * 6f - 90f
             // 3/6/9 三个整点刻度加长加点亮，与 5 分钟刻度形成层次
             val quarter = i % 15 == 0
@@ -1443,7 +1447,10 @@ class DialPagerView @JvmOverloads constructor(
                 drawNode(
                     canvas, "n$i", xs[i], ys[i], C.LIGHT_COLORS[i],
                     b.lights.getOrNull(i)?.let { b.name(it, st) } ?: "灯光 ${i + 1}", status, repo.connection.value.kind == ConnKind.CONNECTED && st?.state == "on", R.drawable.ic_light,
-                    action = { if (st != null) toggleLight(st) else listener?.onOpenSettings() },
+                    action = {
+                        if (st != null) toggleLight(st)
+                        else listener?.onToast(if (b.lights.getOrNull(i) == null) "未绑定灯光" else "灯光暂不可用")
+                    },
                     collect = collect, out = out
                 )
             }
@@ -2332,6 +2339,129 @@ class DialPagerView @JvmOverloads constructor(
         if (collect && enabled) out.add(Hit(key, x, y, radius * 1.2f, radius * 1.2f, action))
     }
 
+    /**
+     * 停靠/充电时的中央电量仪表：电池轮廓 + 5 格电量 + 大号百分比。
+     * 与清扫/打印的 HUD 分段进度环区分开——这里是「电池剩多少」，不是「任务完成多少」。
+     */
+    private fun drawVacBatteryGauge(canvas: Canvas, v: VacuumInfo, rcY: Float, accent: Int, t: Float) {
+        val offline = v.offline
+        val pct = v.battery?.coerceIn(0, 100)
+        val charging = v.charging && !offline
+        val low = pct != null && pct <= 15 && !charging
+        val tint = when {
+            offline -> C.GRAY
+            low -> C.RED
+            charging -> 0xFF6EF0B5.toInt()
+            else -> C.ACCENT2
+        }
+
+        // 顶部状态：充电中 / 已回坞 / 已充满
+        setText(dm(21f), if (offline) C.GRAY else accent, 0.16f, 1)
+        drawCentered(canvas, v.statusText, cx, rcY - dm(98f), dm(200f))
+
+        // 电池外壳：横向电池轮廓 + 右侧正极凸点
+        val bw = dm(180f)
+        val bh = dm(90f)
+        val nubW = dm(11f)
+        val nubH = dm(36f)
+        val gapN = dm(8f)
+        val totalW = bw + gapN + nubW
+        val left = cx - totalW / 2f
+        val bodyCy = rcY - dm(10f)
+        val body = RectF(left, bodyCy - bh / 2f, left + bw, bodyCy + bh / 2f)
+
+        // 充电时外圈一层呼吸辉光
+        val pulse = if (charging) 0.5f + 0.5f * sin(t * 2.2f) else 0f
+        fill.shader = null
+        fill.style = Paint.Style.FILL
+        if (charging) {
+            fill.color = argb(0.05f + 0.07f * pulse, tint)
+            canvas.drawRoundRect(
+                RectF(body.left - dm(10f), body.top - dm(10f), body.right + dm(10f), body.bottom + dm(10f)),
+                dm(28f), dm(28f), fill
+            )
+        }
+        // 壳内底色 + 轮廓
+        fill.color = argb(0.06f, tint)
+        canvas.drawRoundRect(body, dm(18f), dm(18f), fill)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dm(4.5f)
+        stroke.color = argb(if (offline) 0.55f else 0.92f, tint)
+        canvas.drawRoundRect(body, dm(18f), dm(18f), stroke)
+        // 正极凸点
+        fill.style = Paint.Style.FILL
+        fill.color = argb(if (offline) 0.55f else 0.92f, tint)
+        canvas.drawRoundRect(
+            RectF(left + bw + gapN, bodyCy - nubH / 2f, left + totalW, bodyCy + nubH / 2f),
+            dm(4f), dm(4f), fill
+        )
+
+        // 内部 5 格电量格：按百分比逐格点亮，未点亮格只留淡底
+        val pad = dm(10f)
+        val innerLeft = body.left + pad
+        val innerRight = body.right - pad
+        val innerTop = body.top + pad
+        val innerBottom = body.bottom - pad
+        val cells = 5
+        val cellGap = dm(6f)
+        val cellW = (innerRight - innerLeft - cellGap * (cells - 1)) / cells
+        val cellR = dm(5f)
+        val level = if (offline || pct == null) 0f else pct / 100f
+        for (i in 0 until cells) {
+            val x0 = innerLeft + i * (cellW + cellGap)
+            val cellRect = RectF(x0, innerTop, x0 + cellW, innerBottom)
+            fill.style = Paint.Style.FILL
+            fill.color = argb(0.10f, 0xFFFFFFFF.toInt())
+            canvas.drawRoundRect(cellRect, cellR, cellR, fill)
+            val f = (level * cells - i).coerceIn(0f, 1f)
+            if (f > 0f) {
+                fill.color = when {
+                    offline -> argb(0.5f, C.GRAY)
+                    charging -> argb(0.80f + 0.20f * pulse, tint)
+                    else -> argb(0.9f, tint)
+                }
+                val fw = cellW * f
+                val r = min(cellR, fw / 2f)
+                canvas.drawRoundRect(RectF(x0, innerTop, x0 + fw, innerBottom), r, r, fill)
+            }
+        }
+
+        // 电池下方大号百分比
+        val baseY = rcY + dm(100f)
+        if (offline || pct == null) {
+            setText(dm(66f), C.TEXT3, 0f, 3)
+            drawCentered(canvas, "—", cx, baseY, dm(220f))
+        } else {
+            val num = pct.toString()
+            val numColor = when {
+                low -> C.RED
+                charging -> 0xFF6EF0B5.toInt()
+                else -> C.TEXT
+            }
+            setText(dm(72f), numColor, 0f, 3)
+            val nw = textPaint.measureText(num)
+            setText(dm(28f), argb(0.85f, tint), 0f, 1)
+            val pw = textPaint.measureText("%")
+            val gap = dm(3f)
+            val leftT = cx - (nw + gap + pw) / 2f
+            setText(dm(72f), numColor, 0f, 3)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(num, leftT, baseY, textPaint)
+            setText(dm(28f), argb(0.85f, tint), 0f, 1)
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText("%", leftT + nw + gap, baseY - dm(28f), textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        }
+
+        // 底部说明（充电状态已在顶部显示，这里只标「电量」）
+        if (!offline) {
+            setText(dm(19f), C.TEXT2, 0.05f)
+            drawCentered(canvas, "电量", cx, rcY + dm(132f), dm(226f))
+        }
+    }
+
     private fun drawVacuum(canvas: Canvas, states: Map<String, HassState>, collect: Boolean, out: MutableList<Hit>) {
         handler.removeCallbacks(printerTick)
         val v = VacuumInfo.find(states)
@@ -2408,12 +2538,14 @@ class DialPagerView @JvmOverloads constructor(
             repo.callService("vacuum", "set_fan_speed", v.entityId, mapOf("fan_speed" to next))
         }
 
-        // 中央区域：仪表 HUD 环 或 地图（点中央切换）
+        // 中央区域：清扫进度用 HUD 分段环；停靠/充电显示电池电量格；地图模式显示地图（点中央切换）
         val rcY = cy - dm(18f)
         val R = dm(142f)
         val showMap = vacMapMode && v.mapEntity != null
         if (showMap) {
             drawVacMap(canvas, v, states, rcY, R, accent, t)
+        } else if (!v.showProgress) {
+            drawVacBatteryGauge(canvas, v, rcY, accent, t)
         } else {
         val segRect = RectF(cx - R, rcY - R, cx + R, rcY + R)
         val value = v.gauge.coerceIn(0, 100)
@@ -2544,7 +2676,11 @@ class DialPagerView @JvmOverloads constructor(
 
         }
         if (v.mapEntity != null) {
-            val hint = if (showMap) "轻点地图切回仪表" else "轻点圆环切换地图"
+            val hint = when {
+                showMap -> "轻点地图切回仪表"
+                !v.showProgress -> "轻点电池切换地图"
+                else -> "轻点圆环切换地图"
+            }
             setText(dm(12.5f), C.TEXT3, 0.08f)
             drawCentered(canvas, hint, cx, cy + dm(156f), dm(200f))
         }
@@ -2562,9 +2698,12 @@ class DialPagerView @JvmOverloads constructor(
             v.modeText != null -> v.modeText
             else -> v.statusText
         }
+        // 清水箱缺水 / 污水箱已满会直接导致无法洗拖布，按严重告警显示红色
+        val waterAlarm = v.warning != null &&
+            (v.warning.startsWith("清水箱缺水") || v.warning.startsWith("污水箱已满"))
         setText(dm(18.5f), when {
             v.offline -> C.TEXT3
-            v.warning != null -> if (v.warningCritical) C.RED else C.ORANGE
+            v.warning != null -> if (v.warningCritical || waterAlarm) C.RED else C.ORANGE
             else -> C.TEXT2
         }, 0.02f)
         drawCentered(canvas, lineA, cx, cy + dm(190f), dm(230f))
@@ -2605,7 +2744,7 @@ class DialPagerView @JvmOverloads constructor(
                 fill.shader = null
                 fill.style = Paint.Style.FILL
                 if (tk.on) {
-                    fill.color = tk.color
+                    fill.color = if (waterAlarm && tk.label == "清水") C.RED else tk.color
                     canvas.drawCircle(x + dot, rowY - dm(1f), dot, fill)
                 } else {
                     stroke.shader = null
@@ -2614,7 +2753,7 @@ class DialPagerView @JvmOverloads constructor(
                     stroke.color = 0x4DFFFFFF
                     canvas.drawCircle(x + dot, rowY - dm(1f), dot - dm(1.2f), stroke)
                 }
-                setText(dm(15.5f), if (tk.on) tk.color else C.TEXT3, 0.02f, 1)
+                setText(dm(15.5f), if (tk.on) { if (waterAlarm && tk.label == "清水") C.RED else tk.color } else C.TEXT3, 0.02f, 1)
                 textPaint.textAlign = Paint.Align.LEFT
                 canvas.drawText(tk.label, x + dot * 2 + tgap, rowY + dm(4f), textPaint)
                 textPaint.textAlign = Paint.Align.CENTER

@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -310,7 +311,17 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         if (isShowing) return
         isShowing = true
         onVisibilityChanged(true)
+        // 淡入 + 轻微放大，避免全屏设置硬切弹出
+        root.animate().cancel()
         root.visibility = View.VISIBLE
+        root.alpha = 0f
+        root.scaleX = 0.94f
+        root.scaleY = 0.94f
+        root.animate()
+            .alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(200)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .start()
         if (repo.isConfigured) showQuick() else showScan()
     }
 
@@ -358,9 +369,22 @@ class SettingsOverlay(private val activity: MainActivity, private val repo: Hass
         stopScan()
         pageScan.visibility = View.GONE
         quick.dismissPrompt()
-        root.visibility = View.GONE
         isShowing = false
         onVisibilityChanged(false)
+        root.animate().cancel()
+        root.animate()
+            .alpha(0f).scaleX(0.97f).scaleY(0.97f)
+            .setDuration(150)
+            .setInterpolator(DecelerateInterpolator(1.4f))
+            .withEndAction {
+                if (!isShowing) {
+                    root.visibility = View.GONE
+                    root.alpha = 1f
+                    root.scaleX = 1f
+                    root.scaleY = 1f
+                }
+            }
+            .start()
     }
 
     fun release() {

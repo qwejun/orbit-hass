@@ -78,7 +78,7 @@ data class VacuumInfo(
         )
 
         private val DOCK_ERRORS = mapOf(
-            "water_empty" to "清水箱缺水", "waste_water_tank_full" to "污水箱已满",
+            "water_empty" to "清水箱缺水，请加水", "waste_water_tank_full" to "污水箱已满，请倒水",
             "no_dustbin_or_filter" to "尘盒滤网缺失", "duct_blockage" to "风道堵塞",
             "auto_empty_dock_fan_error" to "集尘风机异常",
             "auto_empty_dock_voltage_error" to "基座电压异常",
@@ -162,7 +162,7 @@ data class VacuumInfo(
                 } else if (dockErrorState != null) {
                     warning = DOCK_ERRORS[dockErrorState] ?: dockErrorState.replace('_', ' ')
                 } else if (findState("binary_sensor", "water_shortage")?.state == "on") {
-                    warning = "清水箱缺水"
+                    warning = "清水箱缺水，请加水"
                 }
             }
 

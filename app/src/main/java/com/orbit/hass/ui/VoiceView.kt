@@ -34,10 +34,9 @@ class VoiceView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val type = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F8FF.toInt() }
-    // 顶部居中、大圆里面的空白区（时钟页「晴」字上方），只画麦克风图标，不画外圈。
-    // 时钟页上方没有状态胶囊，图标更靠上；其余页面避让顶部状态胶囊。
-    private val mic = RectF(370f, 94f, 430f, 154f)
-    private var onClock = false
+    // 6 点钟位置（底部页点下方、表盘外圈）：只画麦克风图标，不画外圈。
+    // 触控区紧贴图标，避免与上方页点（y 719..749）的点击区重叠。
+    private val mic = RectF(375f, 752f, 425f, 792f)
     private val orbit = RectF(48f, 48f, 752f, 752f)
     private val blue = 0xFF70DDFF.toInt()
     private val violet = 0xFFB9AAFF.toInt()
@@ -73,12 +72,6 @@ class VoiceView(context: Context) : View(context) {
 
     fun show(phase: String, text: String, level: Float, clock: Boolean = false) {
         this.level = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
-        if (this.onClock != clock) {
-            onClock = clock
-            val top = if (clock) 104f else 124f
-            mic.set(370f, top - 30f, 430f, top + 30f)
-            invalidate()
-        }
         if (this.phase == phase && this.text == text) return
         if (this.phase != phase) {
             target = 0
@@ -259,7 +252,7 @@ class VoiceView(context: Context) : View(context) {
         if (scale <= 0f || phase == "off") return 0
         val x = (event.x - width / 2f) / scale + 400f
         val y = (event.y - height / 2f) / scale + 400f
-        if (!full) return if (x in mic.left - 8f..mic.right + 8f && y in mic.top - 8f..mic.bottom + 8f) 1 else 0
+        if (!full) return if (x in mic.left - 2f..mic.right + 2f && y in mic.top - 2f..mic.bottom + 2f) 1 else 0
         return 2
     }
 
