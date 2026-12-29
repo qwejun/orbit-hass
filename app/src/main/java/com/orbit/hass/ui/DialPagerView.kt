@@ -191,6 +191,8 @@ class DialPagerView @JvmOverloads constructor(
         offset = pageIndex.toFloat()
         hits = emptyList()
         glows.clear()
+        homeShownAt = 0L
+        cellBounceKey = null
     }
 
     private var offset = 0f
@@ -266,6 +268,7 @@ class DialPagerView @JvmOverloads constructor(
     fun setPage(target: Int, animate: Boolean = true) {
         val t = floorMod(target, pageCount)
         if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
+        homeShownAt = 0L
         if (t != pageIndex) {
             collapseLightsImmediate()
             vacProgramsOpen = false
@@ -316,6 +319,7 @@ class DialPagerView @JvmOverloads constructor(
         vacProgramsOpen = false
         resetTouch()
         collapseLightsImmediate()
+        homeShownAt = 0L
         setPage(startIndex, false)
         standby = true
         hits = emptyList()
@@ -383,6 +387,10 @@ class DialPagerView @JvmOverloads constructor(
 
     private fun deviceFor(key: String?): String? {
         if (key == null) return null
+        if (key.startsWith("hc:")) {
+            val id = key.removePrefix("hc:")
+            return if (id == "vacuum" || id == "printer") null else id
+        }
         val b = repo.bindings.value
         if (page == 6 && key.startsWith("fn:")) {
             val spec = pages[pageIndex]
@@ -455,6 +463,10 @@ class DialPagerView @JvmOverloads constructor(
                     .minByOrNull { if (it.key == "hub" || it.key == "backdrop") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
                 downHit = hit
                 pressedKey = hit?.key
+                if (hit?.key?.startsWith("hc:") == true) {
+                    cellBounceKey = null
+                    cellPressAt = event.eventTime
+                }
                 pressedId = deviceFor(pressedKey)
                 val st = repo.states.value[pressedId]
                 pressedState = st?.state
@@ -513,6 +525,11 @@ class DialPagerView @JvmOverloads constructor(
 
     private fun endPress() {
         handler.removeCallbacks(longPressRunnable)
+        val k = pressedKey
+        if (k != null && k.startsWith("hc:")) {
+            cellBounceKey = k
+            cellBounceAt = SystemClock.uptimeMillis()
+        }
         pressedKey = null
         longPressAction = null
     }
@@ -539,6 +556,30 @@ class DialPagerView @JvmOverloads constructor(
             val spec = pages[pageIndex]
             val slot = hit.key.substringAfter(':').substringBefore(':').toInt()
             return { if (pages[pageIndex] == spec && pages == repo.bindings.value.pages) changeFunction(spec, slot) }
+        }
+        if (hit.key.startsWith("hc:")) {
+            return when (hit.key.removePrefix("hc:")) {
+                "vacuum" -> {
+                    val ent = VacuumInfo.find(repo.states.value)?.entityId
+                    if (ent == null) null else ({ if (deviceFor(hit.key) == null) listener?.onDevices(ent) })
+                }
+                "printer" -> null
+                else -> {
+                    val id = deviceFor(hit.key) ?: return null
+                    {
+                        // 轻点进详情，长按做快捷开关（灯/开关/温控/窗帘/媒体）
+                        if (deviceFor(hit.key) == id) {
+                            val live = repo.states.value[id]
+                            if (live != null && DeviceCatalog.available(live) &&
+                                repo.connection.value.kind == ConnKind.CONNECTED) {
+                                toggleRoomEntity(live)
+                            } else {
+                                listener?.onToast("设备暂不可用")
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (hit.key.startsWith("home:")) {
             val id = deviceFor(hit.key) ?: return null
@@ -1340,6 +1381,290 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
+    // ---------------------------------------------------- home overview: honeycomb
+
+    private data class HomeCell(
+        val key: String,
+        val id: String,
+        val name: String,
+        val iconRes: Int?,
+        val color: Int,
+        val online: Boolean,
+        val active: Boolean,
+        val special: Int = 0 // 1 = vacuum, 2 = printer (自绘图标)
+    )
+
+    private var homeShownAt = 0L
+    private var cellPressAt = 0L
+    private var cellBounceKey: String? = null
+    private var cellBounceAt = 0L
+
+    private fun mix(c1: Int, c2: Int, t: Float): Int {
+        fun ch(shift: Int): Int {
+            val a = (c1 ushr shift) and 0xFF
+            val b = (c2 ushr shift) and 0xFF
+            return (a + (b - a) * t).roundToInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** 全屋总览的设备清单：按房间页顺序汇总四角 + 房间灯，再补扫地机和打印机。 */
+    private fun homeCells(states: Map<String, HassState>, b: EntityBindings): List<HomeCell> {
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val ids = ArrayList<String>()
+        fun add(id: String?) {
+            if (id == null || !id.contains('.')) return
+            val dom = id.substringBefore('.')
+            if (dom in setOf("sensor", "binary_sensor", "weather", "sun", "scene", "script",
+                    "automation", "button", "select", "input_select")) return
+            if (id !in ids) ids.add(id)
+        }
+        for (p in b.pages) if (p.kind == "room") {
+            p.slots.forEach { add(it) }
+            p.roomLights.forEach { add(it) }
+        }
+        if (ids.isEmpty()) {
+            b.homeIds().forEach { add(it) }
+            b.lights.forEach { add(it) }
+            b.climateIds().forEach { add(it) }
+            add(b.cover)
+            add(b.mediaPlayer)
+        }
+        val out = ArrayList<HomeCell>()
+        for (id in ids) {
+            val st = states[id]
+            val domain = id.substringBefore('.')
+            val lightLike = domain == "light" || (domain == "switch" && isLightEntity(id, st))
+            val color = when {
+                lightLike -> 0xFFFFB454.toInt()
+                domain == "climate" -> if (st?.state == "heat") 0xFFFF9A5C.toInt() else 0xFF4FC3F7.toInt()
+                domain == "cover" -> 0xFFA78BFA.toInt()
+                domain == "media_player" -> 0xFFFF7EB6.toInt()
+                domain == "fan" -> 0xFF5AD8E6.toInt()
+                domain == "humidifier" -> 0xFF5AC8FA.toInt()
+                domain == "switch" || domain == "input_boolean" -> 0xFF3ED6C4.toInt()
+                else -> 0xFF7AA2C8.toInt()
+            }
+            val iconRes = when {
+                lightLike -> R.drawable.ic_light
+                domain == "climate" -> R.drawable.ic_ac
+                domain == "cover" -> R.drawable.ic_curtain
+                domain == "media_player" -> R.drawable.ic_speaker
+                domain == "fan" -> R.drawable.ic_fan
+                domain == "humidifier" -> R.drawable.ic_dry
+                else -> R.drawable.ic_power
+            }
+            out.add(HomeCell("hc:$id", id, b.name(id, st), iconRes, color,
+                connected && DeviceCatalog.available(st), connected && DeviceCatalog.active(st)))
+        }
+        val vac = VacuumInfo.find(states)
+        if (vac != null) {
+            out.add(HomeCell("hc:vacuum", "vacuum", vac.name.ifBlank { "扫地机" }, null, 0xFF5FD68B.toInt(),
+                connected && !vac.offline, connected && vac.cleaning, special = 1))
+        }
+        val pr = PrinterInfo.find(states)
+        if (pr != null) {
+            // 打印机名来自 printer_name 属性，常是长型号串；圆里放不下就退回「打印机」
+            val prName = pr.name.trim().let { if (it.isEmpty() || it.length > 8) "打印机" else it }
+            out.add(HomeCell("hc:printer", "printer", prName, null, 0xFF7C9CFF.toInt(),
+                connected && !pr.offline, connected && pr.running, special = 2))
+        }
+        return out
+    }
+
+    /** 蜂窝行分布：每行最多 5 个，宽行放中间，适配圆屏。 */
+    private fun honeycombRows(n: Int): List<Int> {
+        if (n <= 0) return emptyList()
+        if (n <= 5) return listOf(n)
+        if (n <= 10) return listOf((n + 1) / 2, n / 2)
+        if (n <= 15) {
+            val mid = min(5, n - 4)
+            val rest = n - mid
+            return listOf((rest + 1) / 2, mid, rest / 2)
+        }
+        val rowCount = (n + 4) / 5
+        val base = n / rowCount
+        val extra = n % rowCount
+        val sizes = IntArray(rowCount) { base }
+        val order = (0 until rowCount).sortedBy { abs(it - (rowCount - 1) / 2f) }
+        for (k in 0 until extra) sizes[order[k]]++
+        return sizes.toList()
+    }
+
+    private fun onHomeCellTap(cell: HomeCell) {
+        // 圆里是设备名：点开进设备详情，里面再用开关/模式等按钮操作
+        when (cell.id) {
+            "vacuum" -> {
+                val idx = pages.indexOfFirst { it.code == 8 }
+                if (idx >= 0) setPage(idx, true) else listener?.onToast("没有扫地机页面")
+            }
+            "printer" -> {
+                val idx = pages.indexOfFirst { it.code == 7 }
+                if (idx >= 0) setPage(idx, true) else listener?.onToast("没有打印机页面")
+            }
+            else -> listener?.onDevices(cell.id)
+        }
+    }
+
+    /** Apple Watch 蜂窝圆：球面渐变 + 顶部高光弧 + 激活柔光，按压回弹由调用方缩放。 */
+    private fun drawHomeCell(
+        canvas: Canvas,
+        cell: HomeCell,
+        x: Float,
+        y: Float,
+        radius: Float,
+        glow: Float,
+        scale: Float
+    ) {
+        if (scale <= 0.02f) return
+        val r = radius * scale
+        val online = cell.online
+        val base = if (online) cell.color else 0xFF3C444F.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+
+        if (online && glow > 0.01f) {
+            fill.style = Paint.Style.FILL
+            fill.shader = RadialGradient(
+                x, y, r * 1.72f,
+                intArrayOf(argb(0.34f * glow, mix(base, white, 0.25f)), argb(0.10f * glow, base), 0x00000000),
+                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(x, y, r * 1.72f, fill)
+        }
+
+        fill.style = Paint.Style.FILL
+        fill.shader = RadialGradient(
+            x - r * 0.34f, y - r * 0.42f, r * 1.85f,
+            intArrayOf(
+                mix(base, white, if (online) 0.44f else 0.26f),
+                if (online && cell.active) mix(base, white, 0.10f) else base,
+                mix(base, black, if (online) 0.46f else 0.30f)
+            ),
+            floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y, r, fill)
+        fill.shader = null
+
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = (r * 0.045f).coerceAtLeast(1f)
+        stroke.color = if (online) 0x4DFFFFFF else 0x1FFFFFFF
+        canvas.drawCircle(x, y, r - stroke.strokeWidth / 2f, stroke)
+
+        val inset = r * 0.075f
+        val oval = RectF(x - r + inset, y - r + inset, x + r - inset, y + r - inset)
+        stroke.strokeWidth = (r * 0.08f).coerceAtLeast(1.2f)
+        stroke.color = if (online) 0x5CFFFFFF else 0x24FFFFFF
+        canvas.drawArc(oval, 198f, 78f, false, stroke)
+        stroke.strokeWidth = (r * 0.06f).coerceAtLeast(1f)
+        stroke.color = if (online) 0x26000000 else 0x1A000000
+        canvas.drawArc(oval, 28f, 96f, false, stroke)
+
+        val fg = if (online) 0xFFF7FBFF.toInt() else 0xFF78838F.toInt()
+        val isz = r * 0.62f
+        val iconCy = y - r * 0.20f
+        if (cell.special != 0) {
+            drawCellGlyph(canvas, cell.special, x, iconCy, isz, fg)
+        } else if (cell.iconRes != null) {
+            val d = icon(cell.iconRes)
+            if (d != null) {
+                DrawableCompat.setTint(d, fg)
+                d.setBounds(
+                    (x - isz / 2f).roundToInt(), (iconCy - isz / 2f).roundToInt(),
+                    (x + isz / 2f).roundToInt(), (iconCy + isz / 2f).roundToInt()
+                )
+                d.draw(canvas)
+            }
+        }
+        setText((r * 0.31f).coerceAtLeast(11f), if (online) 0xFFF4F9FF.toInt() else 0xFF8792A0.toInt(), 0.01f, 1)
+        drawCentered(canvas, cell.name, x, y + r * 0.58f, r * 1.66f)
+    }
+
+    private fun drawCellGlyph(canvas: Canvas, special: Int, x: Float, y: Float, size: Float, color: Int) {
+        val s = size / 2f
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = color
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.color = color
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeJoin = Paint.Join.ROUND
+        if (special == 1) {
+            // 扫地机：圆盘 + 激光头 + 中心按键
+            stroke.strokeWidth = (s * 0.20f).coerceAtLeast(1.2f)
+            canvas.drawCircle(x, y + s * 0.12f, s * 0.74f, stroke)
+            fill.color = color
+            canvas.drawCircle(x, y + s * 0.12f, s * 0.20f, fill)
+            canvas.drawRoundRect(
+                RectF(x - s * 0.28f, y - s * 0.90f, x + s * 0.28f, y - s * 0.44f),
+                s * 0.16f, s * 0.16f, fill
+            )
+        } else if (special == 2) {
+            // 打印机：出纸描边 + 机身
+            stroke.strokeWidth = (s * 0.18f).coerceAtLeast(1.2f)
+            canvas.drawRoundRect(
+                RectF(x - s * 0.50f, y - s * 0.86f, x + s * 0.50f, y - s * 0.10f),
+                s * 0.10f, s * 0.10f, stroke
+            )
+            fill.color = color
+            canvas.drawRoundRect(
+                RectF(x - s * 0.84f, y - s * 0.22f, x + s * 0.84f, y + s * 0.62f),
+                s * 0.22f, s * 0.22f, fill
+            )
+            fill.color = 0x55000000
+            canvas.drawRoundRect(
+                RectF(x - s * 0.46f, y + s * 0.14f, x + s * 0.46f, y + s * 0.30f),
+                s * 0.08f, s * 0.08f, fill
+            )
+            fill.color = color
+        }
+        stroke.strokeJoin = Paint.Join.MITER
+    }
+
+    private fun drawHomeLibrary(canvas: Canvas, yOffset: Float, collect: Boolean, out: MutableList<Hit>) {
+        val y = cy + dm(yOffset)
+        val pressed = pressedKey == "homeLib"
+        val h = dm(36f) * (if (pressed) 0.93f else 1f)
+        val w = dm(148f) * (if (pressed) 0.96f else 1f)
+        val rect = RectF(cx - w / 2f, y - h / 2f, cx + w / 2f, y + h / 2f)
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = if (pressed) 0x26FFFFFF else 0x12FFFFFF
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
+        stroke.shader = null
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = dm(1.1f)
+        stroke.color = 0x2EFFFFFF
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, stroke)
+        setText(dm(15.5f), 0xFFC6D9EE.toInt(), 0.06f, 1)
+        drawCentered(canvas, "设备库  ›", cx, y + dm(5.4f), w - dm(14f))
+        if (collect) {
+            out.add(Hit("homeLib", cx, y, dm(148f) / 2f, dm(36f) / 2f + dm(4f)) { listener?.onDevices() })
+        }
+    }
+
+    private fun drawHomeOfflineHeader(canvas: Canvas, yOffset: Float, count: Int) {
+        val y = cy + dm(yOffset)
+        val label = "离线 · $count"
+        setText(dm(14.5f), 0xFF7C8896.toInt(), 0.16f, 1)
+        val tw = textPaint.measureText(label)
+        drawCentered(canvas, label, cx, y, dm(240f))
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = 0x1FFFFFFF
+        val lineH = dm(1.4f)
+        val gap = dm(10f)
+        val len = dm(36f)
+        canvas.drawRoundRect(RectF(cx - tw / 2f - gap - len, y - dm(4.4f) - lineH / 2f,
+            cx - tw / 2f - gap, y - dm(4.4f) + lineH / 2f), lineH / 2f, lineH / 2f, fill)
+        canvas.drawRoundRect(RectF(cx + tw / 2f + gap, y - dm(4.4f) - lineH / 2f,
+            cx + tw / 2f + gap + len, y - dm(4.4f) + lineH / 2f), lineH / 2f, lineH / 2f, fill)
+    }
+
     private fun drawOverview(
         canvas: Canvas,
         states: Map<String, HassState>,
@@ -1347,90 +1672,128 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        drawHubBase(canvas)
+        val now = SystemClock.uptimeMillis()
+        val cells = homeCells(states, b)
+        if (cells.isEmpty()) {
+            drawHubBase(canvas)
+            setText(dm(30f), C.TEXT, 0.02f, 1)
+            drawCentered(canvas, "还没有设备", cx, cy - dm(22f), dm(240f))
+            setText(dm(16f), C.TEXT2, 0.04f)
+            drawCentered(canvas, "在网页添加房间页后自动汇总", cx, cy + dm(18f), dm(250f))
+            drawHomeLibrary(canvas, 96f, collect, out)
+            return
+        }
+        val online = cells.filter { it.online }
+        val offline = cells.filter { !it.online }
 
-        setText(dm(40f), C.TEXT, 0.04f, 1)
-        drawCentered(canvas, b.roomName.ifBlank { "客厅" }, cx, cy - dm(2f), dm(239f))
-        setText(dm(19f), 0xFFB3CFEB.toInt(), 0.07f)
-        drawCentered(canvas, "设备库  ›", cx, cy + dm(44f), dm(194f))
+        val stable = page == 0 && offset == pageIndex.toFloat() && animator == null
+        val appear: Float
+        if (stable) {
+            if (homeShownAt == 0L) homeShownAt = now
+            appear = (now - homeShownAt).coerceAtLeast(0L).toFloat()
+        } else {
+            appear = 100000f
+        }
 
-        val xL = cx - dm(167.2f)
-        val xR = cx + dm(167.2f)
-        val yT = cy - dm(167.2f)
-        val yB = cy + dm(167.2f)
+        fun appearScale(idx: Int): Float {
+            if (!stable) return 1f
+            val t = ((appear - idx * 30f) / 420f).coerceIn(0f, 1f)
+            if (t <= 0f) return 0f
+            val m = t - 1f
+            return 1f + 2.70158f * m * m * m + 1.70158f * m * m
+        }
 
-        val online = repo.connection.value.kind == ConnKind.CONNECTED
-        b.homeIds().forEachIndexed { i, id ->
-            val st = states[id]
-            val domain = id?.substringBefore('.')
-            val active = online && DeviceCatalog.active(st)
-            val service = if (online) DeviceCatalog.quickService(st) else null
-            val key = "home:$i:$id:$service"
-            val glyph = when (domain) {
-                "light" -> R.drawable.ic_light
-                "climate" -> R.drawable.ic_ac
-                "cover" -> R.drawable.ic_curtain
-                "media_player" -> R.drawable.ic_speaker
-                "fan" -> R.drawable.ic_fan
-                "switch", "input_boolean" -> R.drawable.ic_power
-                null -> when (i) {
-                    0 -> R.drawable.ic_light
-                    1 -> R.drawable.ic_ac
-                    2 -> R.drawable.ic_curtain
-                    else -> R.drawable.ic_speaker
+        fun pressScaleOf(key: String): Float {
+            if (pressedKey == key) {
+                val t = ((now - cellPressAt) / 110f).coerceIn(0f, 1f)
+                if (t < 1f) postInvalidateOnAnimation()
+                return 1f - 0.11f * (1f - (1f - t) * (1f - t))
+            }
+            if (cellBounceKey == key) {
+                val t = ((now - cellBounceAt) / 430f).coerceIn(0f, 1f)
+                if (t < 1f) {
+                    postInvalidateOnAnimation()
+                    return 1f - 0.11f * (1f - t) * (1f - t) *
+                        cos((t * 3.4f * 3.14159f).toDouble()).toFloat()
                 }
-                else -> R.drawable.ic_home
+                cellBounceKey = null
             }
-            val tint = when (domain) {
-                "light" -> 0xFFFFCA61.toInt()
-                "climate" -> if (st?.state == "heat") C.ORANGE else 0xFF5CC8FF.toInt()
-                "cover" -> 0xFF9D8CFF.toInt()
-                else -> C.GREEN
-            }
-            val name = when {
-                id != null -> b.name(id, st)
-                b.home == null && b.favorites.isEmpty() -> listOf("主灯","温控","窗帘","音箱")[i]
-                else -> "添加设备"
-            }
-            val status = when {
-                id == null -> "未绑定"
-                !online -> "未连接"
-                st == null -> "未找到"
-                domain == "light" -> lightStatus(st)
-                domain == "media_player" -> mediaStatus(st)
-                domain == "climate" && active -> modeName(st.state) + " " + targetTempText(st)
-                domain == "cover" && active -> st.attrNumber("current_position")?.let {
-                    "开 · ${it.roundToInt()}%"
-                } ?: DeviceCatalog.status(st)
-                else -> DeviceCatalog.status(st)
-            }
-            drawNode(canvas, key, if (i % 2 == 0) xL else xR, if (i < 2) yT else yB,
-                tint, name, status, active, glyph, action = {
-                    if (deviceFor(key) == id) {
-                        when {
-                            id == null -> listener?.onOpenSettings()
-                            service == null -> listener?.onDevices(id)
-                            service == DeviceCatalog.quickService(repo.states.value[id]) ->
-                                repo.callService(id.substringBefore('.'), service, id)
-                        }
-                    }
-                }, collect = collect, out = out)
+            return 1f
         }
 
-        // scenes
-        val sceneIcons = intArrayOf(R.drawable.ic_home, R.drawable.ic_movie, R.drawable.ic_sleep)
-        val scenePills = ArrayList<Pill>()
-        b.scenes.forEachIndexed { i, id ->
-            if (id != null) {
-                val st = states[id]
-                val nm = (b.aliases[id] ?: st?.friendlyName ?: id.substringAfter('.')).take(5)
-                scenePills.add(Pill("s$i:$id", nm, sceneIcons[i % 3], id == lastSceneId) {
-                    lastSceneId = id
-                    repo.callService("scene", "turn_on", id)
-                })
+        val rowsO = honeycombRows(online.size)
+        val rowsA = honeycombRows(offline.size)
+        val gapL = 6f
+        val headerL = 22f
+        val k = 0.78f
+        val availL = 478f
+        val denom = (if (rowsO.isEmpty()) 0f else 2f + (rowsO.size - 1) * 1.732f) +
+            (if (rowsA.isEmpty()) 0f else k * (2f + (rowsA.size - 1) * 1.732f))
+        val gapTerms = (if (rowsO.isEmpty()) 0f else (rowsO.size - 1) * 0.866f * gapL) +
+            (if (rowsA.isEmpty()) 0f else (rowsA.size - 1) * 0.866f * gapL * k)
+        val headerReserve = if (rowsA.isEmpty()) 0f else headerL + 4f
+        val maxCols = maxOf(rowsO.maxOrNull() ?: 0, rowsA.maxOrNull() ?: 0)
+        val cap = if (maxCols >= 5) 59f else 66f
+        val Rl = ((availL - gapTerms - headerReserve) / denom).coerceIn(30f, cap)
+        val R2 = Rl * k
+        val stepO = 0.866f * (2f * Rl + gapL)
+        val stepA = 0.866f * (2f * R2 + gapL)
+        val onlineH = if (rowsO.isEmpty()) 0f else 2f * Rl + (rowsO.size - 1) * stepO
+        val offH = if (rowsA.isEmpty()) 0f else 2f * R2 + (rowsA.size - 1) * stepA
+        val totalH = onlineH + headerReserve + offH
+        var cur = 3f - totalH / 2f
+
+        val rpxO = dm(Rl)
+        val rpxA = dm(R2)
+        var animIndex = 0
+        var onlineOffset = 0
+        for (ri in rowsO.indices) {
+            val count = rowsO[ri]
+            val rowCy = cur + Rl + ri * stepO
+            val step = 2f * Rl + gapL
+            val shift = if (count <= 4 && ri > 0 && rowsO[ri - 1] == count) step * 0.5f else 0f
+            for (ci in 0 until count) {
+                val cell = online.getOrNull(onlineOffset + ci)
+                if (cell == null) continue
+                val px = cx + dm((ci - (count - 1) / 2f) * step + shift)
+                val py = cy + dm(rowCy)
+                val g = if (cell.special == 0) glow(cell.key, cell.active) else if (cell.active) 1f else 0f
+                val sc = appearScale(animIndex) * pressScaleOf(cell.key)
+                drawHomeCell(canvas, cell, px, py, rpxO, g, sc)
+                if (collect) {
+                    out.add(Hit(cell.key, px, py, rpxO * 1.05f, rpxO * 1.05f) { onHomeCellTap(cell) })
+                }
+                animIndex++
+            }
+            onlineOffset += count
+        }
+        cur += onlineH
+        if (offline.isNotEmpty()) {
+            drawHomeOfflineHeader(canvas, cur + 15f, offline.size)
+            cur += headerL + 4f
+            var offIdx = 0
+            for (ri in rowsA.indices) {
+                val count = rowsA[ri]
+                val rowCy = cur + R2 + ri * stepA
+                val step = 2f * R2 + gapL
+                val shift = if (count <= 4 && ri > 0 && rowsA[ri - 1] == count) step * 0.5f else 0f
+                for (ci in 0 until count) {
+                    val cell = offline.getOrNull(offIdx + ci)
+                    if (cell == null) continue
+                    val px = cx + dm((ci - (count - 1) / 2f) * step + shift)
+                    val py = cy + dm(rowCy)
+                    val sc = appearScale(animIndex) * pressScaleOf(cell.key)
+                    drawHomeCell(canvas, cell, px, py, rpxA, 0f, sc)
+                    if (collect) {
+                        out.add(Hit(cell.key, px, py, rpxA * 1.08f, rpxA * 1.08f) { onHomeCellTap(cell) })
+                    }
+                    animIndex++
+                }
+                offIdx += count
             }
         }
-        drawPills(canvas, scenePills, collect, out)
+        if (stable && appear < (cells.size - 1) * 30f + 430f) postInvalidateOnAnimation()
+        drawHomeLibrary(canvas, 270f, collect, out)
     }
 
     private fun drawLights(
@@ -3294,13 +3657,17 @@ class DialPagerView @JvmOverloads constructor(
         val covered = page == 8 && vacProgramsOpen
         val interactive = collect && !covered
         if (!covered) {
-            drawChip(canvas, dotColor, if (title.isBlank() || page == 0 || page == 6) chipText else "$title · $connText", interactive, out)
+            when {
+                page == 0 -> "${title.ifBlank { "全屋" }} · $connText"
+                title.isBlank() || page == 6 -> chipText
+                else -> "$title · $connText"
+            }.let { drawChip(canvas, dotColor, it, interactive, out) }
             if (pageCount > 1) drawDots(canvas, interactive, out)
         }
         if (interactive) {
-            if (animator == null) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
+            // 首页改成蜂窝总览后不再要中心热区；其余页保留原行为
+            if (animator == null && page != 0) out.add(Hit("hub", cx, cy, dm(150f), dm(150f)) {
                 if (page == 6) listener?.onDevices(pages[pageIndex].entity)
-                if (page == 0) listener?.onDevices()
                 if (page == 2) currentClimate()?.let { listener?.onDevices(it.first.id) } ?: listener?.onOpenSettings()
                 if (page == 3) listener?.onDevices(b.mediaPlayer)
                 if (page == 1 || page == 9) setLightsExpanded(!lightsExpanded)
