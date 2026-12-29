@@ -398,6 +398,16 @@ class DialPagerView @JvmOverloads constructor(
             val slot = key.drop(1).toIntOrNull() ?: return null
             return b.lights.getOrNull(slot)
         }
+        if (page == 9 && key.startsWith("rm:")) {
+            val spec = pages[pageIndex]
+            if (pages != b.pages) return null
+            return spec.slots.getOrNull(key.removePrefix("rm:").toIntOrNull() ?: return null)
+        }
+        if (page == 9 && key.startsWith("rp:")) {
+            val spec = pages[pageIndex]
+            if (pages != b.pages) return null
+            return roomLightIds(spec).getOrNull(key.removePrefix("rp:").toIntOrNull() ?: return null)
+        }
         return null
     }
 
@@ -510,7 +520,21 @@ class DialPagerView @JvmOverloads constructor(
     private fun longPressFor(hit: Hit): (() -> Unit)? {
         if (hit.key == "chip") return { listener?.onOpenSettings() }
         // 灯光页中心是「灯光 · N 盏已开」的展开/收起按钮，长按不弹设置（避免误触跳全屏）
-        if (hit.key == "hub") return if (page == 1) null else ({ listener?.onOpenSettings() })
+        // 房间页中心同理：点开该房间的灯光列表，长按也不弹设置
+        if (hit.key == "hub") return if (page == 1 || page == 9) null else ({ listener?.onOpenSettings() })
+        if (page == 9 && hit.key.startsWith("rm:")) {
+            val id = deviceFor(hit.key) ?: return null
+            return { if (deviceFor(hit.key) == id) listener?.onDevices(id) }
+        }
+        if (page == 9 && hit.key.startsWith("rp:")) {
+            val idx = hit.key.removePrefix("rp:").toIntOrNull() ?: return null
+            return {
+                val spec = repo.bindings.value.pages.getOrNull(pageIndex)
+                val id = spec?.let { roomLightIds(it).getOrNull(idx) }
+                val st = id?.let { repo.states.value[it] }
+                if (st != null) cycleBrightness(st)
+            }
+        }
         if (page == 6 && hit.key.startsWith("fn:")) {
             val spec = pages[pageIndex]
             val slot = hit.key.substringAfter(':').substringBefore(':').toInt()
@@ -702,6 +726,7 @@ class DialPagerView @JvmOverloads constructor(
             6 -> drawDevice(canvas, states, b, spec, collect, out)
             7 -> drawPrinter(canvas, states, collect, out)
             8 -> drawVacuum(canvas, states, collect, out)
+            9 -> drawRoom(canvas, states, b, spec, collect, out)
             0 -> drawOverview(canvas, states, spec.bindings(b), collect, out)
             1 -> drawLights(canvas, states, b, collect, out)
             2 -> drawClimate(canvas, states, b, collect, out)
@@ -1422,7 +1447,7 @@ class DialPagerView @JvmOverloads constructor(
         val avg = if (onLights.isEmpty()) 0 else onLights.map { lightPct(it) }.average().roundToInt()
 
         if (lightsExpanded || lightsT > 0.001f) {
-            drawLightsPanel(canvas, states, b, collect, out)
+            drawLightsPanel(canvas, states, b, collect, out, b.lights)
         } else {
             drawHubBase(canvas)
             setText(dm(14f), C.TEXT2, 0.3f)
@@ -1473,15 +1498,18 @@ class DialPagerView @JvmOverloads constructor(
         )
     }
 
-    /** 灯光页展开态：居中的灯光列表卡片（名称 / 状态 / 开关），轻点行切换，长按调亮度。 */
+    /** 灯光列表卡片：灯光页（b.lights）和房间页（roomLightIds）共用。轻点行切换，长按调亮度。 */
     private fun drawLightsPanel(
         canvas: Canvas,
         states: Map<String, HassState>,
         b: EntityBindings,
         collect: Boolean,
-        out: MutableList<Hit>
+        out: MutableList<Hit>,
+        ids: List<String?>,
+        prefix: String = "灯光",
+        keyPrefix: String = "r"
     ) {
-        val rows = b.lights.mapIndexedNotNull { i, id -> if (id == null) null else Triple(i, id, states[id]) }
+        val rows = ids.mapIndexedNotNull { i, id -> if (id == null) null else Triple(i, id, states[id]) }
         val onCount = rows.count { it.third?.state == "on" }
 
         val panelW = dm(408f)
@@ -1517,7 +1545,7 @@ class DialPagerView @JvmOverloads constructor(
         val headerBase = top + dm(37f)
         setText(dm(15.2f), C.ON_LABEL, 0.05f, 1)
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(if (repo.connection.value.kind != ConnKind.CONNECTED) "灯光 · 未连接" else if (rows.isEmpty()) "灯光 · 未绑定" else "灯光 · $onCount 盏已开", hx, headerBase, textPaint)
+        canvas.drawText(if (repo.connection.value.kind != ConnKind.CONNECTED) "$prefix · 未连接" else if (rows.isEmpty()) "$prefix · 未绑定" else "$prefix · $onCount 盏已开", hx, headerBase, textPaint)
         textPaint.textAlign = Paint.Align.CENTER
 
         // 收起 pill
@@ -1548,7 +1576,7 @@ class DialPagerView @JvmOverloads constructor(
                 val color = C.LIGHT_COLORS[slot % C.LIGHT_COLORS.size]
                 val on = repo.connection.value.kind == ConnKind.CONNECTED && st?.state == "on"
                 val rowRect = RectF(left + dm(18f), y, right - dm(18f), y + rowH)
-                val pressed = pressedKey == "r$slot"
+                val pressed = pressedKey == "$keyPrefix$slot"
 
                 fill.style = Paint.Style.FILL
                 fill.color = when {
@@ -1615,8 +1643,8 @@ class DialPagerView @JvmOverloads constructor(
                 canvas.drawCircle(knobX, sw.centerY(), dm(10.5f), fill)
 
                 if (collect) {
-                    out.add(Hit("r$slot", rowRect.centerX(), rowRect.centerY(), rowRect.width() / 2f, rowRect.height() / 2f) {
-                        toggleLightSlot(slot)
+                    out.add(Hit("$keyPrefix$slot", rowRect.centerX(), rowRect.centerY(), rowRect.width() / 2f, rowRect.height() / 2f) {
+                        toggleLightEntity(id)
                     })
                 }
                 y += rowH + rowGap
@@ -1631,8 +1659,199 @@ class DialPagerView @JvmOverloads constructor(
 
     private fun toggleLightSlot(slot: Int) {
         val id = repo.bindings.value.lights.getOrNull(slot) ?: return
-        val st = repo.states.value[id]
-        repo.callService("light", if (st?.state == "on") "turn_off" else "turn_on", id)
+        toggleLightEntity(id)
+    }
+
+    /** 灯光页/房间页的灯可能是 light 实体，也可能是名称含「灯」的 switch 实体。 */
+    private fun toggleLightEntity(id: String) {
+        val st = repo.states.value[id] ?: return
+        if (!DeviceCatalog.available(st)) return
+        when (st.domain) {
+            "light" -> toggleLight(st)
+            "switch", "input_boolean" -> repo.callService(st.domain, if (st.state == "on") "turn_off" else "turn_on", id)
+            else -> repo.callService(st.domain, if (st.state == "on") "turn_off" else "turn_on", id)
+        }
+    }
+
+    // ------------------------------------------------------------- room
+
+    /** 房间页的灯：优先用显式 roomLights；否则取四角里绑定的 light 实体或名称含「灯」的 switch。 */
+    private fun roomLightIds(spec: DialPage): List<String> {
+        val explicit = spec.roomLights.filter { it.contains('.') }.distinct()
+        if (explicit.isNotEmpty()) return explicit
+        return spec.slots.filterNotNull().filter { id ->
+            val dom = id.substringBefore('.')
+            dom == "light" || (dom == "switch" && isLightEntity(id, repo.states.value[id]))
+        }.distinct()
+    }
+
+    private fun isLightEntity(id: String, st: HassState?): Boolean {
+        val name = repo.bindings.value.aliases[id] ?: st?.friendlyName ?: ""
+        return name.contains("灯") || id.contains("_light") || id.contains("_deng")
+    }
+
+    /** 房间页中央下方的环境读数：温度 / 湿度 / PM2.5（按绑定顺序），没有可用读数时返回空串。 */
+    private fun roomEnvText(spec: DialPage, states: Map<String, HassState>): String {
+        val parts = ArrayList<String>()
+        for (id in spec.roomSensors) {
+            val s = states[id] ?: continue
+            if (!DeviceCatalog.available(s)) continue
+            if (s.domain == "binary_sensor") {
+                if (s.state == "on") parts.add(repo.bindings.value.name(id, s).take(8) + "告警")
+                continue
+            }
+            val raw = s.state.toDoubleOrNull() ?: continue
+            val unit = s.attrString("unit_of_measurement").orEmpty()
+            val value = fmtNum(raw)
+            parts.add(when {
+                unit == "°C" || unit == "℃" -> "$value°"
+                unit == "%" -> "$value%"
+                unit.startsWith("µg") || unit.startsWith("μg") -> "PM2.5 $value"
+                unit.isBlank() -> value
+                else -> "$value$unit"
+            })
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun drawRoom(
+        canvas: Canvas,
+        states: Map<String, HassState>,
+        b: EntityBindings,
+        spec: DialPage,
+        collect: Boolean,
+        out: MutableList<Hit>
+    ) {
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val lightIds = roomLightIds(spec)
+        val lights = lightIds.mapNotNull { states[it] }
+        val onLights = lights.filter { connected && it.state == "on" }
+
+        if (lightsExpanded || lightsT > 0.001f) {
+            drawLightsPanel(canvas, states, b, collect, out, lightIds, spec.title.ifBlank { "房间" }, "rp")
+            return
+        }
+
+        drawHubBase(canvas)
+        setText(dm(14f), C.TEXT2, 0.3f)
+        drawCentered(canvas, "灯光", cx, cy - dm(56f), dm(220f))
+        setText(dm(43f), C.TEXT, 0.02f, 3)
+        drawCentered(
+            canvas,
+            when {
+                !connected -> "未连接"
+                lights.isEmpty() -> "未绑定"
+                else -> "${onLights.size} 盏已开"
+            },
+            cx, cy - dm(4f), dm(250f)
+        )
+        drawDivider(canvas, cy + dm(22f))
+        val env = roomEnvText(spec, states)
+        setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
+        drawCentered(canvas, env.ifBlank { "点此展开灯光" }, cx, cy + dm(48f), dm(246f))
+        setText(dm(11.6f), C.TEXT3, 0.08f)
+        drawCentered(canvas, "轻点展开 · 四角直接控制", cx, cy + dm(76f), dm(220f))
+
+        val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
+        val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
+        for (i in 0 until 4) {
+            drawRoomCorner(canvas, "rm:$i", xs[i], ys[i], states, b, spec.slots.getOrNull(i), connected, collect, out)
+        }
+    }
+
+    private fun drawRoomCorner(
+        canvas: Canvas,
+        key: String,
+        x: Float,
+        y: Float,
+        states: Map<String, HassState>,
+        b: EntityBindings,
+        id: String?,
+        connected: Boolean,
+        collect: Boolean,
+        out: MutableList<Hit>
+    ) {
+        if (id == null) {
+            drawNode(
+                canvas, key, x, y, C.GRAY, "＋", "未绑定", false, R.drawable.ic_home,
+                action = { listener?.onOpenSettings() }, collect = collect, out = out
+            )
+            return
+        }
+        val st = states[id]
+        val domain = id.substringBefore('.')
+        val usable = connected && DeviceCatalog.available(st)
+        val active = usable && DeviceCatalog.active(st)
+        val name = b.name(id, st)
+
+        if (domain == "sensor" || domain == "binary_sensor") {
+            val value = when (domain) {
+                "binary_sensor" -> if (st?.state == "on") "触发" else "正常"
+                else -> sensorWithUnit(id, states, "")
+            }
+            val color = if (domain == "binary_sensor" && st?.state == "on") C.RED else 0xFF5FD68B.toInt()
+            drawNode(canvas, key, x, y, color, name, "", false, null, info = true, value = value, collect = false, out = out)
+            return
+        }
+
+        val lightLike = domain == "light" || (domain == "switch" && isLightEntity(id, st))
+        val color = when {
+            lightLike -> 0xFFFFB45C.toInt()
+            domain == "climate" -> if (st?.state == "heat") C.ORANGE else 0xFF5CC8FF.toInt()
+            domain == "cover" -> 0xFF9D8CFF.toInt()
+            domain == "fan" -> 0xFF7CE7FF.toInt()
+            domain == "humidifier" -> 0xFF6CC0FF.toInt()
+            else -> C.GREEN
+        }
+        val glyph = when {
+            lightLike -> R.drawable.ic_light
+            domain == "climate" -> R.drawable.ic_ac
+            domain == "cover" -> R.drawable.ic_curtain
+            domain == "media_player" -> R.drawable.ic_speaker
+            domain == "fan" -> R.drawable.ic_fan
+            domain == "humidifier" -> R.drawable.ic_dry
+            else -> R.drawable.ic_power
+        }
+        val status = when {
+            !connected -> "未连接"
+            st == null || !DeviceCatalog.available(st) -> "不可用"
+            lightLike -> lightStatus(st)
+            domain == "climate" -> if (st.state == "off") "已关" else modeName(st.state) + " " + targetTempText(st)
+            domain == "cover" -> when (st.state) {
+                "open" -> st.attrNumber("current_position")?.let { "开 ${it.roundToInt()}%" } ?: "已打开"
+                "opening" -> "打开中"
+                "closing" -> "关闭中"
+                "closed" -> "已关闭"
+                else -> DeviceCatalog.status(st)
+            }
+            domain == "media_player" -> mediaStatus(st)
+            else -> DeviceCatalog.status(st)
+        }
+        drawNode(
+            canvas, key, x, y, color, name, status, active, glyph,
+            action = {
+                val live = repo.states.value[id]
+                if (live != null && repo.connection.value.kind == ConnKind.CONNECTED) toggleRoomEntity(live)
+                else listener?.onToast("设备暂不可用")
+            },
+            collect = collect, out = out
+        )
+    }
+
+    private fun toggleRoomEntity(st: HassState) {
+        if (!DeviceCatalog.available(st)) {
+            listener?.onToast("设备暂不可用")
+            return
+        }
+        when (st.domain) {
+            "light" -> toggleLight(st)
+            "switch", "input_boolean", "fan", "humidifier" ->
+                repo.callService(st.domain, if (st.state == "on") "turn_off" else "turn_on", st.entityId)
+            "climate" -> repo.callService("climate", if (st.state == "off") "turn_on" else "turn_off", st.entityId)
+            "cover" -> repo.callService("cover", if (st.state == "open" || st.state == "opening") "close_cover" else "open_cover", st.entityId)
+            "media_player" -> repo.callService("media_player", "media_play_pause", st.entityId)
+            else -> listener?.onToast("该设备暂不支持快捷开关")
+        }
     }
 
     private fun drawClimate(
@@ -3056,6 +3275,7 @@ class DialPagerView @JvmOverloads constructor(
                 }
                 "扫地机 · $st"
             }
+            9 -> "房间 · $connText"
             else -> "环境 · $connText"
         }
         val title = pages[pageIndex].title
@@ -3072,10 +3292,10 @@ class DialPagerView @JvmOverloads constructor(
                 if (page == 0) listener?.onDevices()
                 if (page == 2) currentClimate()?.let { listener?.onDevices(it.first.id) } ?: listener?.onOpenSettings()
                 if (page == 3) listener?.onDevices(b.mediaPlayer)
-                if (page == 1) setLightsExpanded(!lightsExpanded)
+                if (page == 1 || page == 9) setLightsExpanded(!lightsExpanded)
                 if (page == 8) VacuumInfo.find(states)?.let { listener?.onDevices(it.entityId) }
             })
-            if (page == 1 && lightsExpanded) {
+            if ((page == 1 || page == 9) && lightsExpanded) {
                 // 点击卡片外任意位置收起
                 out.add(Hit("backdrop", cx, cy, dm(640f), dm(640f)) { setLightsExpanded(false) })
             }

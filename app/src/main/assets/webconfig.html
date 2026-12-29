@@ -119,6 +119,11 @@
   .slot label { margin: 0 0 5px; display: flex; align-items: center; gap: 7px; }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .85; }
   .slot.wide { grid-column: 1 / -1; }
+  .room-env { grid-column: 1 / -1; border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 4px; }
+  .room-env-title { font-size: 12.5px; color: var(--muted); margin: 8px 0 2px; }
+  .room-env .env-list { display: flex; flex-wrap: wrap; gap: 2px 14px; max-height: 168px; overflow: auto; }
+  .room-env label { display: inline-flex; align-items: center; gap: 6px; margin: 6px 0; color: var(--text); font-size: 13px; }
+  .room-env input { width: auto; margin: 0; }
   .footer { margin-top: 22px; color: var(--dim); font-size: 12px; line-height: 1.8; text-align: center; }
   .steps { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .step { font-size: 12px; color: var(--muted); border: 1px solid var(--line-soft); border-radius: 999px; padding: 4px 10px; background: #0b121b; }
@@ -513,8 +518,9 @@
   "play": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14l11-7z\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>",
   "pause": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 5v14M16 5v14\" stroke=\"currentColor\" stroke-width=\"1.7\"/></svg>"
 };
-  var templates = {home:'常用总览',lights:'灯光',climate:'温控',media:'音箱',environment:'环境',printer:'打印机',vacuum:'扫地机',clock:'时钟'};
+  var templates = {home:'常用总览',lights:'灯光',climate:'温控',media:'音箱',environment:'环境',room:'房间',printer:'打印机',vacuum:'扫地机',clock:'时钟'};
   var glyphs = {home:'home',lights:'light',climate:'ac',media:'speaker',media_player:'speaker',
+    room:'home',
     environment:'heat',clock:'sleep',printer:'printer',vacuum:'vacuum',switch:'power',cover:'curtain',temperature:'heat',mode:'ac',speed:'fan',
     swing:'fan',oscillate:'fan',preset:'sleep',media_play:'play',media_pause:'pause',media_previous_track:'prev',
     media_next_track:'next',volume_up:'vol',volume_down:'vol'};
@@ -522,6 +528,7 @@
   var pages = [], current = 0, removed = null, deviceGroups = Object.create(null);
   function makePage(kind,id) {
     var p = {kind:kind, entity:id || '', title:'', order:[0,1,2,3], slots:[null,null,null,null]};
+    if (kind === 'room') { p.title = '新房间'; p.roomSensors = []; return p; }
     if (id) {
       var options = functionsFor(p);
       var controls = options.filter(function(f){return !f.key.endsWith('#status');});
@@ -555,13 +562,30 @@
   function pageName(p) {return p.title || (p.entity ? displayName(p.entity) : templates[p.kind]);}
   function pageGroup(id) {return (devices[id] || {}).group || id;}
   function used(kind,id) {
+    if (kind === 'room') return false;
     return pages.some(function(p){return p.kind === kind && (!id || pageGroup(p.entity) === pageGroup(id));});
   }
   function addPage(kind,id) {
+    if (kind === 'room') { pages.push(makePage('room')); current = pages.length - 1; return true; }
     if (used(kind,id) || (kind==='device' ? !devices[id] : !templates[kind])) return false;
     pages.push(makePage(kind,id));
     current = pages.length - 1;
     return true;
+  }
+  function roomLights(p) {
+    var explicit = (p.roomLights || []).filter(function(id){return devices[id];});
+    if (explicit.length) return explicit;
+    return (p.slots || []).filter(function(id){
+      var d = devices[id]; if (!d) return false;
+      return d.domain === 'light' || (d.domain === 'switch' && (String(aliases[id] || d.name || '').indexOf('灯') >= 0 || id.indexOf('_light') >= 0));
+    });
+  }
+  function setRoomSlot(pos,id) {
+    var p = pages[current]; if (!p || p.kind !== 'room') return;
+    var i = p.order[pos]; if (i == null) return;
+    var prev = p.slots[i];
+    if (id) { var j = p.slots.indexOf(id); if (j >= 0) p.slots[j] = prev; }
+    p.slots[i] = id || null;
   }
   function movePage(from,to) {
     if (!pages[from] || !pages[to]) return;
@@ -617,13 +641,13 @@
       node('option',select,(best.areaName ? best.areaName+' · ' : '')+displayName(best.entityId)+'  /  '+best.entityId).value=best.entityId;
     });
     Object.keys(templates).forEach(function(k){
-      if(!used(k) && templates[k].includes(query)) node('option',select,'恢复系统页 · '+templates[k]).value=k;
+      if(!used(k) && templates[k].includes(query)) node('option',select,(k==='room'?'添加房间页 · ':'恢复系统页 · ')+templates[k]).value=k;
     });
     el('insertDial').disabled=!select.options.length;
     if(!select.options.length) node('option',select,'没有可添加的设备');
   }
   function labelState(d) {
-    return d ? ({on:'已开',off:'已关',cool:'制冷',heat:'制热',playing:'播放中',paused:'暂停',cleaning:'清扫中',returning:'回充中',docked:'已回坞',error:'故障',unavailable:'离线',unknown:'未知'}[d.state]||d.state) : '未绑定';
+    return d ? ({on:'已开',off:'已关',cool:'制冷',heat:'制热',playing:'播放中',paused:'暂停',cleaning:'清扫中',returning:'回充中',docked:'已回坞',error:'故障',unavailable:'离线',unknown:'未知',open:'已打开',closed:'已关闭',opening:'打开中',closing:'关闭中'}[d.state]||d.state) : '未绑定';
   }
   function printerSummary() {
     // 从探针状态里找拓竹：sensor.<前缀>_print_status 存在即认为有打印机
@@ -679,7 +703,13 @@
         var d=devices[id] || {}, active=['on','playing','cool','heat'].includes(d.state);
         return {label:displayName(id),status:id?labelState(devices[id]):'',active:active,domain:d.domain,icon:id?(active && d.domain==='light'?'light_on':d.domain):''};
       });
-    } else if(p.kind==='climate') {
+    } else if (p.kind==='room') {
+      list=(p.slots||[]).map(function(id){
+        var d=devices[id]||{};
+        var active=['on','playing','open','opening'].includes(d.state) || (d.domain==='climate' && d.state && d.state!=='off' && d.state!=='unavailable');
+        return {label:id?displayName(id):'＋',status:id?(d.state==='unavailable'?'不可用':labelState(d)):'未绑定',active:active,domain:d.domain,icon:id?(active&&d.domain==='light'?'light_on':(d.domain||'home')):'home'};
+      });
+    } else if (p.kind==='climate') {
       var ac=devices[b.climates.concat(b.blankets).find(Boolean)]||{};
       var modes=(ac.modes || []).filter(function(m){return m!=='off';});
       var preferred=['cool','heat','dry','fan_only'];
@@ -812,6 +842,7 @@
     el('hubState').textContent=p.entity?labelState(devices[p.entity]):({
       home:'设备库  ›',lights:b.lights.filter(function(id){return devices[id] && devices[id].state==='on';}).length+' 盏已开',
       climate:displayName(b.climates.concat(b.blankets).find(Boolean)),media:displayName(b.mediaPlayer),
+      room:(function(){var ids=roomLights(p); var on=ids.filter(function(id){return devices[id]&&devices[id].state==='on';}).length; return ids.length?on+' 盏已开':'未绑定';})(),
       environment:labelState(devices[b.tempSensor]),
       printer:(function(){var pv=printerSummary(); return pv?(pv.text+(pv.progress>0&&pv.progress<100?' '+pv.progress+'%':'')):'未发现打印机';})(),
       vacuum:(function(){var vv=vacuumSummary(); return vv?(vv.text+(vv.active&&vv.progress>0?' '+vv.progress+'%':'')):'未发现扫地机';})()
@@ -843,8 +874,8 @@
     el('later').disabled=current===pages.length-1;
     el('removeDial').disabled=!canRemove(current);
     el('undoDial').hidden=!removed || used(removed.page.kind,removed.page.entity);
-    el('dialKind').textContent=device?'设备表盘':'系统页 · '+templates[p.kind];
-    el('dialTitle').placeholder=device?displayName(p.entity):templates[p.kind];
+    el('dialKind').textContent=device?'设备表盘':(p.kind==='room'?'房间页':'系统页 · '+templates[p.kind]);
+    el('dialTitle').placeholder=device?displayName(p.entity):(p.kind==='room'?'房间名（如 客厅）':templates[p.kind]);
     el('dialTitle').value=p.title;
     var box=el('dialSlots');
     box.textContent='';
@@ -859,13 +890,64 @@
         if(key && !options.some(function(f){return f.key===key;})) node('option',sel,'暂不可用 · '+key).value=key;
         sel.value=key || '';
         sel.onchange=function(){setFunction(i,sel.value);paintEditor();};
+      } else if (p.kind==='room') {
+        var cur=p.slots[p.order[i]] || '';
+        node('option',sel,'留空').value='';
+        var areas=Object.create(null);
+        Object.keys(devices).forEach(function(id){
+          var d=devices[id];
+          if(['light','switch','climate','cover','fan','humidifier','media_player','sensor','binary_sensor','input_boolean'].indexOf(d.domain)<0) return;
+          var key=d.areaName || '未分区';
+          (areas[key]||(areas[key]=[])).push(id);
+        });
+        Object.keys(areas).sort(function(a,b){return a.localeCompare(b,'zh');}).forEach(function(area){
+          var grp=document.createElement('optgroup'); grp.label=area;
+          areas[area].sort(function(a,b){return displayName(a).localeCompare(displayName(b),'zh');}).forEach(function(id){
+            var op=document.createElement('option'); op.value=id;
+            op.textContent=displayName(id)+(devices[id].state==='unavailable'?'（离线）':'');
+            grp.appendChild(op);
+          });
+          sel.appendChild(grp);
+        });
+        if(cur && !devices[cur]) node('option',sel,'已保存 · '+cur).value=cur;
+        sel.value=cur;
+        sel.onchange=function(){setRoomSlot(i,sel.value);paintEditor();};
       } else {
         tiles.forEach(function(t,j){node('option',sel,positions[j]+' · '+t.label).value=j;});
         sel.value=i;
         sel.onchange=function(){swapTiles(i,Number(sel.value));paintEditor();};
       }
     });
+    if (p.kind === 'room') {
+      var env = node('div', box); env.className = 'room-env';
+      node('div', env, '环境读数（可选，显示在中央下方）').className = 'room-env-title';
+      var picked = p.roomSensors || (p.roomSensors = []);
+      var roomTitle = (p.title || '').trim();
+      var numeric = function(d){return d && d.domain === 'sensor' && /^-?\d+(\.\d+)?$/.test(String(d.state));};
+      var cand = Object.keys(devices).filter(function(id){
+        var d = devices[id];
+        if (!(numeric(d) || (d.domain === 'binary_sensor' && d.state === 'on'))) return false;
+        return !roomTitle || d.areaName === roomTitle;
+      });
+      if (!cand.length) cand = Object.keys(devices).filter(function(id){return numeric(devices[id]);}).slice(0, 24);
+      var envList = node('div', env); envList.className = 'env-list';
+      if (!cand.length) node('div', env, '暂无可用传感器');
+      cand.slice(0, 48).forEach(function(id){
+        var lab = node('label', envList);
+        var cb = node('input', lab); cb.type = 'checkbox'; cb.checked = picked.indexOf(id) >= 0;
+        lab.appendChild(document.createTextNode(displayName(id)));
+        cb.onchange = function(){
+          var at = picked.indexOf(id);
+          if (cb.checked && at < 0) picked.push(id);
+          if (!cb.checked && at >= 0) picked.splice(at, 1);
+          paintFace();
+        };
+      });
+      var tip = node('div', env, '中央「N 盏已开」统计四角里绑定的灯（light 或名称含「灯」的开关）；点中央展开灯光列表，长按四角进入设备详情。');
+      tip.className = 'hint';
+    }
     el('dialHelp').textContent=device?'每个圆钮对应这台设备的一个功能。长按可更换，选到已占用的功能时两个圆钮会交换。':
+      p.kind==='room'?'四角各绑一台本房间设备（灯、空调、窗帘、风扇、传感器等）；标题填房间名，下方勾选环境读数传感器。':
       p.kind==='clock'?'点时钟返回首页。移除此页仍可自动待机，待机时间可在下方调整。':'可在下方配置系统页的设备。想单独控制一台设备，请点「添加设备」。';
     el('dialNote').textContent='拖动小表盘排序，拖动圆钮换位。首个非时钟页为首页。';
     if (!el('newDial').hidden) paintSources();
