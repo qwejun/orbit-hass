@@ -1,10 +1,15 @@
 package com.orbit.hass.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.orbit.hass.settings.AppSettings
 import com.orbit.hass.settings.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +39,7 @@ data class ConnState(val kind: ConnKind, val detail: String = "")
  * Survives activity recreation because it lives in the Application.
  */
 class HassRepository(context: Context) {
+    private val appContext = context.applicationContext
     val store = SettingsStore(context)
 
     @Volatile var settings: AppSettings = store.load()
@@ -73,6 +79,9 @@ class HassRepository(context: Context) {
     @Volatile private var attempt = 0
     private val generation = AtomicInteger()
     private var reconnectJob: Job? = null
+    private var watchdog: Job? = null
+    private var networkJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val tokenMutex = Mutex()
 
     val isConfigured: Boolean get() =
@@ -80,12 +89,18 @@ class HassRepository(context: Context) {
 
     fun start() {
         running = true
+        registerNetworkCallback()
         restart()
     }
 
     fun stop() {
         running = false
         generation.incrementAndGet()
+        watchdog?.cancel()
+        watchdog = null
+        networkJob?.cancel()
+        networkJob = null
+        unregisterNetworkCallback()
         reconnectJob?.cancel()
         ws?.cancel()
         ws = null
@@ -96,6 +111,10 @@ class HassRepository(context: Context) {
     /** Reload saved settings and reconnect from scratch. */
     fun restart() {
         generation.incrementAndGet()
+        watchdog?.cancel()
+        watchdog = null
+        networkJob?.cancel()
+        networkJob = null
         reconnectJob?.cancel()
         ws?.cancel()
         ws = null
@@ -112,6 +131,51 @@ class HassRepository(context: Context) {
             return
         }
         connectNow()
+    }
+
+    /**
+     * Android 5.1 的老设备上 Wi-Fi 掉线恢复或开机后才联网时，OkHttp 的阻塞调用可能卡住，
+     * 连接状态就停在“连接中”。这里监听默认网络可用事件，通知到达时立刻重新发起连接；
+     * 连接阶段另有看门狗（见 connectNow）兜底。
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!running) return
+                networkJob?.cancel()
+                networkJob = scope.launch {
+                    delay(400)
+                    if (!running || !isConfigured) return@launch
+                    val kind = _connection.value.kind
+                    if (kind == ConnKind.CONNECTED || kind == ConnKind.AUTH_FAILED) return@launch
+                    attempt = 0
+                    ws?.cancel()
+                    ws = null
+                    connectNow()
+                }
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+            networkCallback = null
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
     }
 
     fun saveSettings(baseUrl: String, token: String, bindings: EntityBindings, insecureTls: Boolean = false) {
@@ -217,40 +281,66 @@ class HassRepository(context: Context) {
     private fun connectNow() {
         if (!running) return
         reconnectJob?.cancel()
+        watchdog?.cancel()
         _connection.value = ConnState(ConnKind.CONNECTING)
         val epoch = generation.incrementAndGet()
-        reconnectJob = scope.launch {
-            var c = buildClient() ?: return@launch
-            if (epoch != generation.get()) return@launch
-            client = c
-            var res = c.getStates()
-            if (epoch != generation.get()) return@launch
-            if (res.code == 401) {
-                _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
-                return@launch
+        // 看门狗：网络/线程阻塞导致一次连接卡死时，不能永远停在“连接中”
+        watchdog = scope.launch {
+            delay(40_000)
+            if (running && epoch == generation.get() && _connection.value.kind == ConnKind.CONNECTING) {
+                ws?.cancel()
+                ws = null
+                scheduleReconnect()
             }
-            // https with a self-signed / private-CA certificate: trust once and retry.
-            if (!res.ok && c.isHttps && !c.insecureTls && HassClient.isCertError(res.error)) {
-                val next = settings.copy(insecureTls = true)
-                settings = next
-                store.save(next)
-                c = HassClient(next.baseUrl, next.token, true)
+        }
+        reconnectJob = scope.launch {
+            try {
+                val c = buildClient()
+                if (c == null) {
+                    if (epoch == generation.get()) _connection.value = ConnState(ConnKind.NOT_CONFIGURED)
+                    return@launch
+                }
+                if (epoch != generation.get()) return@launch
                 client = c
-                res = c.getStates()
+                var active = c
+                var res = active.getStates()
                 if (epoch != generation.get()) return@launch
                 if (res.code == 401) {
+                    watchdog?.cancel()
+                    watchdog = null
                     _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
                     return@launch
                 }
+                // https with a self-signed / private-CA certificate: trust once and retry.
+                if (!res.ok && active.isHttps && !active.insecureTls && HassClient.isCertError(res.error)) {
+                    val next = settings.copy(insecureTls = true)
+                    settings = next
+                    store.save(next)
+                    val lenient = HassClient(next.baseUrl, next.token, true)
+                    client = lenient
+                    active = lenient
+                    res = active.getStates()
+                    if (epoch != generation.get()) return@launch
+                    if (res.code == 401) {
+                        watchdog?.cancel()
+                        watchdog = null
+                        _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                        return@launch
+                    }
+                }
+                val list = res.value
+                if (res.ok && list != null) {
+                    _states.value = list.associateBy { it.entityId }
+                    seedPrinterPage(list)
+                    seedVacuumPage(list)
+                }
+                if (!running || epoch != generation.get()) return@launch
+                openSocket(active)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (running && epoch == generation.get()) scheduleReconnect()
             }
-            val list = res.value
-            if (res.ok && list != null) {
-                _states.value = list.associateBy { it.entityId }
-                seedPrinterPage(list)
-                seedVacuumPage(list)
-            }
-            if (!running || epoch != generation.get()) return@launch
-            openSocket(c)
         }
     }
 
@@ -291,6 +381,8 @@ class HassRepository(context: Context) {
                         "result" -> if (id == subscription) {
                             if (obj.get("success")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
                                 attempt = 0
+                                watchdog?.cancel()
+                                watchdog = null
                                 _connection.value = ConnState(ConnKind.CONNECTED)
                                 refreshStates()
                                 val sync = RoomDirectory({ subId.incrementAndGet() }) { message ->
@@ -374,6 +466,8 @@ class HassRepository(context: Context) {
         attempt++
         val backoff = minOf(30_000L, 1000L shl minOf(attempt, 5))
         _connection.value = ConnState(ConnKind.OFFLINE, "连接中断，重连中")
+        watchdog?.cancel()
+        watchdog = null
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(backoff)
