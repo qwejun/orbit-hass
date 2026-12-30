@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Orbit 全屋旋转环 · 停稳弹出快捷开关（原型）</title>
+<style>
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: #04070b; color: #e8f0f8;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 16px; box-sizing: border-box; min-height: 100%;
+  }
+  canvas { display: block; width: min(86vmin, 720px); height: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .hint { max-width: 680px; font-size: 13px; line-height: 1.85; color: #8fa3b7; text-align: center; }
+  .hint b { color: #d9e6f2; font-weight: 500; }
+  .hint span { display: inline-block; padding: 1px 8px; margin: 0 2px; border: 1px solid rgba(255,255,255,.14); border-radius: 9px; color: #cfe0ee; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="dial"></canvas>
+<div class="hint">
+  <b>环转到设备停稳后，自动弹出这台设备的快捷开关卡，点一下就能开关</b>。<br>
+  卡片按设备类型变：开关类（水暖毯等）一个大开关；灯有开关 + 亮度滑条；空调有开关 + 温度加减；窗帘有打开/关闭；扫地机/打印机看状态。<br>
+  <span>拖圆环</span>旋转　<span>停稳</span>弹出开关卡　<span>再转</span>卡片收起　<span>点卡片外</span>回全屋 13　<span>点上方图标/名称</span>进完整控制　<span>9 秒无操作自动收起</span>
+</div>
+<script>
+(() => {
+  const cvs = document.getElementById('dial');
+  const ctx = cvs.getContext('2d');
+  const SIZE = 800;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = SIZE * dpr;
+  cvs.height = SIZE * dpr;
+  ctx.scale(dpr, dpr);
+
+  // 按真机 1.9.28 的 768 全屏环换算到 800 画布：R_MID 366 / BAND 120 / 内圆半径 306
+  const CX = 400, CY = 400, HCY = 400;
+  const R_MID = 366, BAND_W = 120;
+  const R_IN = R_MID - BAND_W / 2, R_OUT = R_MID + BAND_W / 2;
+  const DOT_R = 42;
+  const FONT = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  // 全屋设备（按真实 16 台 + 每台的设备类型）
+  const DEVICES = [
+    { full: '客厅空调', icon: 'ac',      kind: 'ac',       color: '#4FC3F7', online: true,  active: false, temp: 26 },
+    { full: '鱼缸',     icon: 'power',   kind: 'switch',   color: '#3ED6C4', online: true,  active: false },
+    { full: '电脑',     icon: 'power',   kind: 'switch',   color: '#3ED6C4', online: true,  active: false },
+    { full: '客厅大灯', icon: 'light',   kind: 'light',    color: '#FFB454', online: false, active: false, brightness: 60 },
+    { full: '客厅筒灯', icon: 'light',   kind: 'light',    color: '#FFB454', online: false, active: false, brightness: 60 },
+    { full: '电视',     icon: 'power',   kind: 'switch',   color: '#3ED6C4', online: false, active: false },
+    { full: '卧室空调', icon: 'ac',      kind: 'ac',       color: '#4FC3F7', online: true,  active: false, temp: 25 },
+    { full: '吸顶灯',   icon: 'light',   kind: 'light',    color: '#FFB454', online: true,  active: false, brightness: 60 },
+    { full: '窗帘',     icon: 'curtain', kind: 'curtain',  color: '#A78BFA', online: true,  active: true },
+    { full: '水暖毯',   icon: 'power',   kind: 'switch',   color: '#3ED6C4', online: true,  active: false },
+    { full: '浴霸灯',   icon: 'light',   kind: 'light',    color: '#FFB454', online: true,  active: true,  brightness: 80 },
+    { full: '浴霸加热', icon: 'power',   kind: 'switch',   color: '#3ED6C4', online: true,  active: false },
+    { full: '吹风',     icon: 'fan',     kind: 'fan',      color: '#5AD8E6', online: true,  active: false },
+    { full: '换气',     icon: 'fan',     kind: 'fan',      color: '#5AD8E6', online: true,  active: false },
+    { full: '扫地机 P10 Pro', icon: 'vac', kind: 'vac',    color: '#5FD68B', online: true,  active: true },
+    { full: '打印机',   icon: 'printer', kind: 'printer',  color: '#7C9CFF', online: true,  active: false },
+  ];
+  const N = DEVICES.length;
+  const STEP = 360 / N;
+  DEVICES.forEach(it => { it.knob = it.active ? 1 : 0; });
+
+  let rot = 0;
+  let pick = null;
+  let spin = null;
+  let drag = null;
+  let press = null;          // 卡片/中心区域的按下动作
+  let pressItem = -1;
+  let toast = { text: '', until: 0 };
+
+  // 快捷开关卡状态
+  let cardAnim = 0;          // 0 收起 .. 1 完全弹出（弹出时带回弹 overshoot）
+  let cardTarget = 0;
+  let cardT0 = 0;
+  let cardFrom = 0;
+  let settleAt = 0;          // 停稳后弹出时刻（ms）
+  let cardAutoHidden = false;
+  let lastAct = 0;           // 最近一次与卡片交互，用于 9 秒自动收起
+  const AUTO_HIDE = 9000;
+
+  const rad = d => d * Math.PI / 180;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  function angDiff(a, b) {
+    let d = (a - b) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
+  function hexRgb(h) {
+    h = h.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function rgba(h, a) {
+    const [r, g, b] = hexRgb(h);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  function mix(a, b, t) {
+    const A = hexRgb(a), B = hexRgb(b);
+    const c = A.map((v, i) => Math.round(v + (B[i] - v) * t));
+    return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+  function focusIdx(r) { return ((Math.round(-r / STEP) % N) + N) % N; }
+  function dotAngle(i, r) { return -90 + i * STEP + r; }
+  function dotPos(i, r) {
+    const a = rad(dotAngle(i, r));
+    return { x: CX + R_MID * Math.cos(a), y: HCY + R_MID * Math.sin(a) };
+  }
+  function rotFor(k, from) {
+    let t = -k * STEP;
+    while (t - from > 180) t -= 360;
+    while (t - from < -180) t += 360;
+    return t;
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawIcon(kind, x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    const s = size / 2;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (kind === 'light') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath(); ctx.arc(0, -s * 0.18, s * 0.48, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.3, s * 0.55); ctx.lineTo(s * 0.3, s * 0.55);
+      ctx.moveTo(-s * 0.18, s * 0.82); ctx.lineTo(s * 0.18, s * 0.82);
+      ctx.stroke();
+    } else if (kind === 'ac') {
+      ctx.lineWidth = s * 0.16;
+      for (let k = 0; k < 3; k++) {
+        ctx.save(); ctx.rotate(k * Math.PI / 3);
+        ctx.beginPath(); ctx.moveTo(0, -s * 0.85); ctx.lineTo(0, s * 0.85); ctx.stroke();
+        for (const dir of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(-s * 0.22, dir * s * 0.5);
+          ctx.lineTo(0, dir * s * 0.78);
+          ctx.lineTo(s * 0.22, dir * s * 0.5);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    } else if (kind === 'curtain') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath(); ctx.moveTo(-s * 0.85, -s * 0.78); ctx.lineTo(s * 0.85, -s * 0.78); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 0.7, -s * 0.6); ctx.quadraticCurveTo(-s * 0.08, -s * 0.15, -s * 0.42, s * 0.82); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s * 0.7, -s * 0.6); ctx.quadraticCurveTo(s * 0.08, -s * 0.15, s * 0.42, s * 0.82); ctx.stroke();
+    } else if (kind === 'fan') {
+      ctx.lineWidth = s * 0.17;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.85, i * s * 0.46);
+        ctx.bezierCurveTo(-s * 0.25, i * s * 0.46 - s * 0.32, s * 0.25, i * s * 0.46 + s * 0.32, s * 0.85, i * s * 0.46);
+        ctx.stroke();
+      }
+    } else if (kind === 'vac') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath(); ctx.arc(0, s * 0.14, s * 0.64, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, s * 0.14, s * 0.17, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.rect(-s * 0.26, -s * 0.86, s * 0.52, s * 0.32); ctx.fill();
+    } else if (kind === 'printer') {
+      ctx.lineWidth = s * 0.16;
+      ctx.beginPath(); ctx.rect(-s * 0.44, -s * 0.84, s * 0.88, s * 0.46); ctx.stroke();
+      ctx.beginPath(); ctx.rect(-s * 0.8, -s * 0.32, s * 1.6, s * 0.7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 0.38, s * 0.76); ctx.lineTo(s * 0.38, s * 0.76); ctx.stroke();
+    } else {
+      ctx.lineWidth = s * 0.2;
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.55, -Math.PI / 3, Math.PI * 4 / 3); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -s * 0.9); ctx.lineTo(0, -s * 0.1); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 顶部胶囊收进环内顶部
+  function drawTopChip() {
+    const w = 168, h = 34, x = CX - w / 2, y = HCY - R_IN + 62;
+    roundRect(x, y, w, h, 17);
+    ctx.fillStyle = 'rgba(255,255,255,0.055)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + 25, y + h / 2, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#4ADE80';
+    ctx.fill();
+    ctx.fillStyle = '#B9C9DA';
+    ctx.font = `500 17px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('全屋 · 已连接', x + 37, y + h / 2 + 1);
+  }
+
+  function drawRing(spinT) {
+    ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(CX, HCY, R_MID, 0, Math.PI * 2);
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.stroke();
+    const rg = ctx.createRadialGradient(CX, HCY, R_IN, CX, HCY, R_OUT);
+    rg.addColorStop(0, 'rgba(4,8,13,0.42)');
+    rg.addColorStop(0.42, 'rgba(255,255,255,0.018)');
+    rg.addColorStop(1, 'rgba(255,255,255,0.035)');
+    ctx.beginPath(); ctx.arc(CX, HCY, R_MID, 0, Math.PI * 2);
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = rg;
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(CX, HCY, R_OUT, 0, Math.PI * 2);
+    ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(CX, HCY, R_IN, 0, Math.PI * 2);
+    ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.stroke();
+    // 顶部受光
+    const topG = ctx.createLinearGradient(0, HCY - R_OUT, 0, HCY - R_MID + 12);
+    topG.addColorStop(0, `rgba(255,255,255,${0.09 + 0.13 * spinT})`);
+    topG.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.beginPath(); ctx.arc(CX, HCY, R_MID, rad(-90 - 48), rad(-90 + 48));
+    ctx.lineWidth = BAND_W; ctx.strokeStyle = topG; ctx.stroke();
+    // 速度流光
+    if (spinT > 0.03) {
+      const ba = rad(rot * 1.5 - 90);
+      for (let k = 0; k < 3; k++) {
+        const a0 = ba + k * rad(120);
+        ctx.beginPath(); ctx.arc(CX, HCY, R_OUT - 4, a0, a0 + rad(10 + 30 * spinT));
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = `rgba(125,233,219,${0.36 * spinT})`;
+        ctx.stroke();
+      }
+    }
+    // 顶部焦点弧 + 三角
+    const glow = 0.78 + (spinT || 0) * 0.22;
+    ctx.save();
+    ctx.shadowColor = 'rgba(125,233,219,0.85)';
+    ctx.shadowBlur = 16;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(CX, HCY, R_IN - 11, rad(-90 - 8), rad(-90 + 8));
+    ctx.lineWidth = 4.4; ctx.strokeStyle = `rgba(125,233,219,${glow})`; ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(CX, HCY, R_IN - 4, rad(-90 - 9), rad(-90 + 9));
+    ctx.lineWidth = 1.8; ctx.strokeStyle = 'rgba(125,233,219,0.30)'; ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(CX, HCY - R_IN + 18);
+    ctx.lineTo(CX - 7, HCY - R_IN + 4);
+    ctx.lineTo(CX + 7, HCY - R_IN + 4);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(125,233,219,${glow})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function dotRipples(x, y, r, alpha, now) {
+    const phase = (now % 2200) / 2200;
+    for (let k = 0; k < 2; k++) {
+      const pt = (phase + k * 0.5) % 1;
+      const rr = r + 9 + pt * 26;
+      ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);
+      ctx.lineWidth = 2.6 * (1 - pt) + 0.6;
+      ctx.strokeStyle = `rgba(125,233,219,${0.45 * (1 - pt) * alpha})`;
+      ctx.stroke();
+    }
+  }
+
+  function drawDot(x, y, r, item, alpha, picked, now) {
+    const col = item.color;
+    const on = item.online && item.active;
+    if (picked) {
+      dotRipples(x, y, r, alpha, now);
+      const halo = r + 16;
+      const hg = ctx.createRadialGradient(x, y, r * 0.7, x, y, halo);
+      hg.addColorStop(0, `rgba(125,233,219,${0.40 * alpha})`);
+      hg.addColorStop(0.72, `rgba(125,233,219,${0.14 * alpha})`);
+      hg.addColorStop(1, 'rgba(125,233,219,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath(); ctx.arc(x, y, halo, 0, Math.PI * 2); ctx.fill();
+      ctx.save();
+      ctx.shadowColor = on ? rgba(col, 0.95) : 'rgba(125,233,219,0.95)';
+      ctx.shadowBlur = 18;
+      ctx.beginPath(); ctx.arc(x, y, r + 8, 0, Math.PI * 2);
+      ctx.lineWidth = 3.4;
+      ctx.strokeStyle = on ? rgba(col, 0.95 * alpha) : `rgba(125,233,219,${0.95 * alpha})`;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (on) {
+      const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r * 2.15);
+      g.addColorStop(0, rgba(col, (0.30 + (picked ? 0.16 : 0)) * alpha));
+      g.addColorStop(0.55, rgba(col, 0.09 * alpha));
+      g.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r * 2.15, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (on) {
+      ctx.fillStyle = rgba(col, (0.20 + (picked ? 0.16 : 0)) * alpha); ctx.fill();
+      ctx.lineWidth = picked ? 2.8 : 2.2;
+      ctx.strokeStyle = rgba(col, (picked ? 1 : 0.85) * alpha); ctx.stroke();
+    } else if (item.online) {
+      ctx.fillStyle = picked ? `rgba(255,255,255,${0.14 * alpha})` : `rgba(255,255,255,${0.07 * alpha})`; ctx.fill();
+      ctx.lineWidth = picked ? 2.4 : 1.6;
+      ctx.strokeStyle = picked ? `rgba(255,255,255,${0.72 * alpha})` : `rgba(255,255,255,${0.20 * alpha})`; ctx.stroke();
+    } else {
+      ctx.fillStyle = picked ? `rgba(255,255,255,${0.08 * alpha})` : `rgba(255,255,255,${0.035 * alpha})`; ctx.fill();
+      ctx.lineWidth = picked ? 2.2 : 1.5;
+      ctx.strokeStyle = picked ? `rgba(255,255,255,${0.42 * alpha})` : `rgba(255,255,255,${0.085 * alpha})`; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(x, y, r - 3.5, rad(-158), rad(-104));
+    ctx.lineWidth = picked ? 2.4 : 1.2;
+    ctx.strokeStyle = `rgba(255,255,255,${(picked ? 0.42 : 0.14) * alpha})`;
+    ctx.stroke();
+    let icol;
+    const isLight = item.kind === 'light';
+    if (on) icol = isLight ? rgba('#FFE08A', alpha) : rgba(mix(col, '#FFFFFF', picked ? 0.6 : 0.35), alpha);
+    else if (item.online) icol = `rgba(${picked ? '255,255,255' : '230,238,246'},${(picked ? 1 : 0.92) * alpha})`;
+    else icol = `rgba(${picked ? '208,220,232' : '136,150,166'},${(picked ? 0.95 : 0.55) * alpha})`;
+    drawIcon(item.icon, x, y, r * 1.12, icol);
+  }
+
+  // 卡片布局（绘制与命中都用它）
+  function cardLayout(item) {
+    const x = CX - 174, y = 338, w = 348;
+    let h = 122;
+    if (!item.online) h = 126;
+    else if (item.kind === 'light' || item.kind === 'ac') h = 196;
+    else if (item.kind === 'curtain') h = 132;
+    else if (item.kind === 'vac' || item.kind === 'printer') h = 126;
+    return { x, y, w, h };
+  }
+
+  function hasPowerRow(item) {
+    return !item.online || item.kind === 'switch' || item.kind === 'fan' || item.kind === 'light' || item.kind === 'ac';
+  }
+
+  function drawCard(now) {
+    const item = DEVICES[pick];
+    const L = cardLayout(item);
+    const cyC = L.y + L.h / 2;
+    const sc = 0.84 + 0.16 * Math.max(0, cardAnim);
+    ctx.save();
+    ctx.globalAlpha = clamp(cardAnim * 2.2, 0, 1);
+    ctx.translate(CX, cyC);
+    ctx.scale(sc, sc);
+    ctx.translate(-CX, -cyC);
+
+    // 阴影 + 底
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.58)';
+    ctx.shadowBlur = 36;
+    ctx.shadowOffsetY = 16;
+    roundRect(L.x, L.y, L.w, L.h, 34);
+    ctx.fillStyle = '#0d1725';
+    ctx.fill();
+    ctx.restore();
+    // 玻璃渐变
+    const bg = ctx.createLinearGradient(0, L.y, 0, L.y + L.h);
+    bg.addColorStop(0, 'rgba(36,52,73,0.94)');
+    bg.addColorStop(0.55, 'rgba(22,35,52,0.94)');
+    bg.addColorStop(1, 'rgba(12,21,33,0.96)');
+    roundRect(L.x, L.y, L.w, L.h, 34);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    // 顶部玻璃高光
+    ctx.save();
+    roundRect(L.x, L.y, L.w, L.h, 34);
+    ctx.clip();
+    const gl = ctx.createLinearGradient(0, L.y, 0, L.y + L.h * 0.5);
+    gl.addColorStop(0, 'rgba(255,255,255,0.085)');
+    gl.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gl;
+    ctx.fillRect(L.x, L.y, L.w, L.h * 0.5);
+    ctx.restore();
+    // 边框（已开用类型色柔光）
+    const lit = item.online && item.active;
+    roundRect(L.x + 0.8, L.y + 0.8, L.w - 1.6, L.h - 1.6, 33);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = lit ? rgba(item.color, 0.52) : 'rgba(255,255,255,0.13)';
+    if (lit) {
+      ctx.save();
+      ctx.shadowColor = rgba(item.color, 0.55);
+      ctx.shadowBlur = 18;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.stroke();
+    }
+
+    ctx.textBaseline = 'middle';
+
+    if (hasPowerRow(item)) drawPowerRow(L, item);
+
+    if (item.online && item.kind === 'light') {
+      // 亮度滑条
+      const ty = L.y + 150, tx = L.x + 66, tw = 214;
+      const sunCol = item.active ? '#FFE08A' : '#93A5B9';
+      drawIcon('light', L.x + 38, ty, 26, sunCol);
+      roundRect(tx, ty - 6, tw, 12, 6);
+      ctx.fillStyle = 'rgba(255,255,255,0.10)';
+      ctx.fill();
+      const br = clamp(item.brightness, 1, 100);
+      const fw = Math.max(12, tw * br / 100);
+      const fg = ctx.createLinearGradient(tx, 0, tx + tw, 0);
+      fg.addColorStop(0, rgba(item.color, item.active ? 0.55 : 0.25));
+      fg.addColorStop(1, rgba(item.active ? '#FFE08A' : item.color, item.active ? 0.95 : 0.45));
+      roundRect(tx, ty - 6, fw, 12, 6);
+      ctx.fillStyle = fg;
+      ctx.fill();
+      const kx = tx + tw * br / 100;
+      ctx.beginPath();
+      ctx.arc(kx, ty, 15, 0, Math.PI * 2);
+      ctx.fillStyle = item.active ? '#FFF6DC' : '#B9C7D8';
+      ctx.save();
+      ctx.shadowColor = item.active ? 'rgba(255,224,138,0.75)' : 'rgba(0,0,0,0.4)';
+      ctx.shadowBlur = item.active ? 12 : 5;
+      ctx.fill();
+      ctx.restore();
+      ctx.font = `500 23px ${FONT}`;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = item.active ? 'rgba(255,232,170,0.96)' : 'rgba(160,177,196,0.95)';
+      ctx.fillText(`${br}%`, L.x + L.w - 32, ty + 1);
+    } else if (item.online && item.kind === 'ac') {
+      const cy = L.y + 150;
+      const drawStep = (bx, sign) => {
+        ctx.beginPath(); ctx.arc(bx, cy, 28, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fill();
+        ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,0.17)'; ctx.stroke();
+        ctx.strokeStyle = item.active ? '#EAF6FF' : '#C9D6E4';
+        ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(bx - 10, cy); ctx.lineTo(bx + 10, cy); ctx.stroke();
+        if (sign > 0) { ctx.beginPath(); ctx.moveTo(bx, cy - 10); ctx.lineTo(bx, cy + 10); ctx.stroke(); }
+      };
+      drawStep(L.x + 66, -1);
+      drawStep(L.x + L.w - 66, +1);
+      ctx.textAlign = 'center';
+      ctx.font = `600 42px ${FONT}`;
+      ctx.fillStyle = item.active ? mix(item.color, '#FFFFFF', 0.6) : '#E6EEF6';
+      ctx.fillText(`${item.temp}°C`, CX, cy + 2);
+    } else if (item.online && item.kind === 'curtain') {
+      const bh = 60, bw = 150, by = L.y + 36;
+      const drawBtn = (bx, label, sel) => {
+        roundRect(bx, by, bw, bh, 29);
+        ctx.fillStyle = sel ? rgba(item.color, 0.24) : 'rgba(255,255,255,0.055)';
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = sel ? rgba(item.color, 0.9) : 'rgba(255,255,255,0.16)';
+        if (sel) {
+          ctx.save();
+          ctx.shadowColor = rgba(item.color, 0.55);
+          ctx.shadowBlur = 14;
+          ctx.stroke();
+          ctx.restore();
+        } else ctx.stroke();
+        ctx.font = `500 27px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = sel ? '#FFFFFF' : '#B3C3D5';
+        ctx.fillText(label, bx + bw / 2, by + bh / 2 + 1);
+      };
+      drawBtn(L.x + 22, '打开', item.active);
+      drawBtn(L.x + L.w - 22 - bw, '关闭', !item.active);
+    } else if (item.online && (item.kind === 'vac' || item.kind === 'printer')) {
+      const txt = item.kind === 'vac' ? (item.active ? '正在清扫' : '待机') : (item.active ? '打印中' : '空闲');
+      ctx.font = `600 34px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = item.active ? mix(item.color, '#FFFFFF', 0.45) : '#E6EEF6';
+      ctx.fillText(txt, L.x + 32, L.y + 63);
+      const bx = L.x + L.w - 134, bw = 102, bh = 58, by = L.y + 34;
+      roundRect(bx, by, bw, bh, 29);
+      ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.stroke();
+      ctx.font = `500 25px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#CFE0EF';
+      ctx.fillText('查看', bx + bw / 2, by + bh / 2 + 1);
+    } else if (!item.online) {
+      ctx.font = `400 21px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(130,150,172,0.9)';
+      ctx.fillText('设备离线 · 无法控制', CX, L.y + 98);
+    }
+    ctx.restore();
+  }
+
+  function drawPowerRow(L, item) {
+    const rowC = item.online ? L.y + 58 : L.y + 46;
+    const label = !item.online ? '已离线'
+      : item.kind === 'light' ? '灯光'
+      : item.kind === 'ac' ? '空调'
+      : '开关';
+    ctx.font = `500 28px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = !item.online ? '#77879A' : (item.active ? mix(item.color, '#FFFFFF', 0.55) : '#D7E3F0');
+    ctx.fillText(label, L.x + 32, rowC + 1);
+
+    const tw = 112, th = 60, tx = L.x + L.w - 32 - tw, ty = rowC - th / 2, tr = th / 2;
+    const on = item.online && item.active;
+    const k = item.online ? item.knob : 0;
+
+    roundRect(tx, ty, tw, th, tr);
+    ctx.fillStyle = on ? rgba(item.color, 0.24 + 0.12 * k) : 'rgba(255,255,255,0.07)';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = on ? rgba(item.color, 0.85) : 'rgba(255,255,255,0.16)';
+    ctx.stroke();
+    if (on) {
+      ctx.save();
+      ctx.shadowColor = rgba(item.color, 0.7);
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = rgba(item.color, 0.75);
+      ctx.lineWidth = 2.2;
+      roundRect(tx + 1, ty + 1, tw - 2, th - 2, tr - 1);
+      ctx.stroke();
+      ctx.restore();
+    }
+    const kx = tx + 31 + (tw - 62) * k, ky = rowC, kr = 24;
+    ctx.beginPath(); ctx.arc(kx, ky, kr, 0, Math.PI * 2);
+    const kg = ctx.createLinearGradient(0, ky - kr, 0, ky + kr);
+    if (on) { kg.addColorStop(0, '#FFFFFF'); kg.addColorStop(1, '#D8E9F8'); }
+    else { kg.addColorStop(0, '#C9D6E4'); kg.addColorStop(1, '#98A9BC'); }
+    ctx.fillStyle = item.online ? kg : 'rgba(170,185,202,0.42)';
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 6;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCenter(now) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (pick === null) {
+      const on = DEVICES.reduce((n, it) => n + (it.online ? 1 : 0), 0);
+      ctx.fillStyle = '#EEF4FA';
+      ctx.font = `300 168px ${FONT}`;
+      ctx.fillText(String(on), CX, 386);
+      ctx.fillStyle = '#9FB1C4';
+      ctx.font = `400 31px ${FONT}`;
+      ctx.fillText(`在线 · 共 ${N} 台`, CX, 498);
+      ctx.font = `400 21px ${FONT}`;
+      ctx.fillStyle = 'rgba(110,126,145,0.85)';
+      ctx.fillText('转一下圆环选设备', CX, 552);
+      return;
+    }
+    const item = DEVICES[pick];
+    const on = item.online && item.active;
+    const e = clamp(cardAnim, 0, 1);
+    const glowCol = on ? item.color : '#7DE9DB';
+    const pulse = 0.82 + 0.18 * Math.sin(now / 520);
+
+    const icY = lerp(258, 228, e);
+    const icSz = lerp(66, 54, e);
+
+    // 中心类型色染色
+    const glaze = ctx.createRadialGradient(CX, icY + 12, 20, CX, icY + 12, 250);
+    glaze.addColorStop(0, rgba(glowCol, (on ? 0.20 : 0.12) * pulse));
+    glaze.addColorStop(0.55, rgba(glowCol, 0.05 * pulse));
+    glaze.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glaze;
+    ctx.beginPath(); ctx.arc(CX, icY + 12, 250, 0, Math.PI * 2); ctx.fill();
+
+    // 从顶部选中圆点向下的一束柔光
+    const beam = ctx.createLinearGradient(0, HCY - R_IN - 4, 0, icY + 20);
+    beam.addColorStop(0, rgba(glowCol, 0.16 * pulse));
+    beam.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(CX - 86, HCY - R_IN - 4);
+    ctx.lineTo(CX + 86, HCY - R_IN - 4);
+    ctx.lineTo(CX + 40, icY + 20);
+    ctx.lineTo(CX - 40, icY + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // 图标
+    const icol = on ? (item.kind === 'light' ? '#FFE08A' : mix(item.color, '#FFFFFF', 0.35))
+      : item.online ? '#E6EEF6' : '#7C8A9A';
+    ctx.save();
+    ctx.shadowColor = glowCol;
+    ctx.shadowBlur = 14 + 8 * pulse;
+    drawIcon(item.icon, CX, icY, icSz, icol);
+    ctx.restore();
+
+    // 设备名
+    const n = item.full.length;
+    const fs = (n <= 3 ? 52 : n === 4 ? 46 : n <= 6 ? 40 : 32) * (1 - 0.12 * e);
+    const nameY = lerp(362, 300, e);
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,255,255,0.35)';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `600 ${fs}px ${FONT}`;
+    ctx.fillText(item.full, CX, nameY);
+    ctx.restore();
+
+    // 收起态：状态胶囊 + 提示（卡片弹出时淡出）
+    const fa = clamp(1 - e * 1.7, 0, 1);
+    if (fa > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = fa;
+      const stText = on ? '已打开' : item.online ? '已关闭' : '离线';
+      const stCol = on ? item.color : item.online ? '#9FB1C4' : '#7C8A9A';
+      ctx.font = `500 26px ${FONT}`;
+      const sw = ctx.measureText(stText).width + 50;
+      ctx.save();
+      if (on) { ctx.shadowColor = rgba(item.color, 0.7); ctx.shadowBlur = 12; }
+      roundRect(CX - sw / 2, 414, sw, 46, 23);
+      ctx.fillStyle = on ? rgba(item.color, 0.16) : 'rgba(255,255,255,0.05)';
+      ctx.fill();
+      ctx.strokeStyle = on ? rgba(item.color, 0.62) : 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(CX - sw / 2 + 22, 437, 4.6, 0, Math.PI * 2);
+      ctx.fillStyle = stCol;
+      ctx.fill();
+      ctx.fillStyle = stCol;
+      ctx.textAlign = 'left';
+      ctx.fillText(stText, CX - sw / 2 + 35, 439);
+      ctx.textAlign = 'center';
+      ctx.font = `400 19px ${FONT}`;
+      ctx.fillStyle = 'rgba(130,150,172,0.95)';
+      ctx.fillText('点状态胶囊 · 弹出开关', CX, 502);
+      ctx.restore();
+    }
+  }
+
+  function drawCardHint() {
+    if (pick === null || cardAnim < 0.5) return;
+    const L = cardLayout(DEVICES[pick]);
+    ctx.save();
+    ctx.globalAlpha = clamp((cardAnim - 0.5) * 2, 0, 1);
+    ctx.font = `400 17px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(128,148,170,0.92)';
+    ctx.fillText('点上方名称 · 进完整控制', CX, L.y + L.h + 26);
+    ctx.restore();
+  }
+
+  function drawToast(now) {
+    if (now >= toast.until) return;
+    ctx.font = `500 21px ${FONT}`;
+    const tw = ctx.measureText(toast.text).width;
+    const w = Math.min(620, tw + 52), h = 44, x = CX - w / 2, y = 600;
+    roundRect(x, y, w, h, 22);
+    ctx.fillStyle = 'rgba(16,25,37,0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125,233,219,0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = '#E8F0F8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(toast.text, CX, y + h / 2 + 1);
+  }
+
+  let prevT = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - prevT) / 1000));
+    prevT = now;
+
+    if (spin) {
+      let t = (now - spin.t0) / spin.dur;
+      if (t >= 1) {
+        rot = spin.to;
+        pick = focusIdx(rot);
+        spin = null;
+        settleAt = now + 270;   // 停稳后稍等再弹，转得快不会闪
+      } else {
+        const c1 = 0.82, c3 = c1 + 1;
+        const e = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+        rot = spin.from + (spin.to - spin.from) * e;
+        pick = focusIdx(rot);
+      }
+    }
+    const speed = drag ? clamp(Math.abs(drag.vel) / 0.9, 0, 1) : spin ? 0.6 : 0;
+
+    // 卡片状态机
+    let open = pick !== null && !drag && !spin && settleAt > 0 && now >= settleAt && !cardAutoHidden;
+    if (open && now - lastAct > AUTO_HIDE) { cardAutoHidden = true; open = false; }
+    const target = open ? 1 : 0;
+    if (target !== cardTarget) {
+      cardTarget = target;
+      cardFrom = cardAnim;
+      cardT0 = now;
+      if (target === 1) lastAct = now;
+    }
+    if (cardTarget === 1) {
+      const p = clamp((now - cardT0) / 300, 0, 1);
+      const c1 = 1.70158, c3 = c1 + 1;
+      const e = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); // easeOutBack
+      cardAnim = cardFrom + (1 - cardFrom) * e;
+    } else {
+      const p = clamp((now - cardT0) / 150, 0, 1);
+      cardAnim = cardFrom * (1 - p * p);
+    }
+    if (cardAnim < 0.002) cardAnim = 0;
+
+    // 开关拨钮动画
+    for (const it of DEVICES) {
+      const tgt = (it.online && it.active) ? 1 : 0;
+      it.knob += (tgt - it.knob) * Math.min(1, dt * 16);
+    }
+
+    ctx.clearRect(0, 0, SIZE, SIZE);
+    const bg = ctx.createRadialGradient(CX, CY - 80, 30, CX, CY, 398);
+    bg.addColorStop(0, '#131d2b');
+    bg.addColorStop(0.62, '#0a111a');
+    bg.addColorStop(1, '#05090e');
+    ctx.fillStyle = bg;
+    ctx.beginPath(); ctx.arc(CX, CY, 398, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.stroke();
+
+    drawTopChip();
+    drawRing(speed);
+
+    for (let i = 0; i < N; i++) {
+      const item = DEVICES[i];
+      const p = dotPos(i, rot);
+      const da = Math.abs(angDiff(dotAngle(i, rot), -90));
+      const k = Math.cos(rad(Math.min(da, 180) / 2));
+      const depth = 0.80 + 0.28 * k;
+      const dimA = 0.44 + 0.30 * k;
+      const isPick = pick === i;
+      const pop = isPick ? 1.28 + 0.03 * Math.sin(now / 480) : 0.94;
+      const r = DOT_R * depth * pop;
+      drawDot(p.x, p.y, r, item, isPick ? 1 : dimA, isPick, now);
+    }
+
+    drawCenter(now);
+    if (cardAnim > 0.01 && pick !== null) drawCard(now);
+    drawCardHint();
+    drawToast(now);
+    requestAnimationFrame(frame);
+  }
+
+  function toLocal(e) {
+    const r = cvs.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * SIZE / r.width, y: (e.clientY - r.top) * SIZE / r.height };
+  }
+  function showToast(text) {
+    toast = { text, until: performance.now() + 1700 };
+  }
+  function hitDot(p, r) {
+    let best = -1, bestD = 1e9;
+    for (let i = 0; i < N; i++) {
+      const pos = dotPos(i, r);
+      const d = Math.hypot(p.x - pos.x, p.y - pos.y);
+      if (d < DOT_R * 1.2 && d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+  function updateSlider(p) {
+    const it = DEVICES[pressItem];
+    if (!it || it.kind !== 'light' || !it.online) return;
+    const L = cardLayout(it);
+    const tx = L.x + 66, tw = 214;
+    it.brightness = clamp(Math.round((p.x - tx) / tw * 100), 1, 100);
+    if (!it.active) it.active = true;
+    lastAct = performance.now();
+  }
+  function cardHit(p, item) {
+    const L = cardLayout(item);
+    if (p.x < L.x || p.x > L.x + L.w || p.y < L.y || p.y > L.y + L.h) return null;
+    const k = item.kind;
+    if (!item.online) return { type: 'card' };
+    if (k === 'curtain') {
+      if (p.y >= L.y + 28 && p.y <= L.y + 108) {
+        if (p.x >= L.x + 18 && p.x <= L.x + L.w / 2) return { type: 'curtain', v: true };
+        if (p.x >= L.x + L.w / 2 && p.x <= L.x + L.w - 18) return { type: 'curtain', v: false };
+      }
+      return { type: 'card' };
+    }
+    if (k === 'vac' || k === 'printer') {
+      if (p.x >= L.x + L.w - 140 && p.x <= L.x + L.w - 24 && p.y >= L.y + 26 && p.y <= L.y + 100) return { type: 'view' };
+      return { type: 'card' };
+    }
+    if (p.y >= L.y + 10 && p.y <= L.y + 108) return { type: 'power' };
+    if (k === 'light' && p.y >= L.y + 108 && p.y <= L.y + L.h - 4) return { type: 'slider' };
+    if (k === 'ac') {
+      const cy = L.y + 150;
+      if (Math.hypot(p.x - (L.x + 66), p.y - cy) <= 40) return { type: 'minus' };
+      if (Math.hypot(p.x - (L.x + L.w - 66), p.y - cy) <= 40) return { type: 'plus' };
+    }
+    return { type: 'card' };
+  }
+
+  cvs.addEventListener('pointerdown', e => {
+    cvs.setPointerCapture(e.pointerId);
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    const now = performance.now();
+    press = null;
+    pressItem = -1;
+
+    // 1) 卡片已弹出：优先判定卡片内控件
+    if (pick !== null && cardAnim > 0.55) {
+      const hit = cardHit(p, DEVICES[pick]);
+      if (hit) {
+        press = hit;
+        pressItem = pick;
+        lastAct = now;
+        if (hit.type === 'slider') updateSlider(p);
+        return;
+      }
+    }
+
+    const dx = p.x - CX, dy = p.y - HCY, r = Math.hypot(dx, dy);
+    // 2) 环带：开始拖动旋转（一动手卡片就收起）
+    if (r >= R_IN - 16 && r <= R_OUT + 18) {
+      const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+      const downIdx = hitDot(p, rot);
+      drag = { lastAngle: ang, moved: false, total: 0, vel: 0, t: now, x0: p.x, y0: p.y, downIdx };
+      spin = null;
+      settleAt = 0;
+      cardAutoHidden = false;
+      return;
+    }
+    // 3) 环内区域
+    if (r < R_IN - 16) {
+      if (pick === null) {
+        press = { type: 'lib' };
+        return;
+      }
+      const compact = cardAnim < 0.5;
+      if (compact && p.y >= 408 && p.y <= 468 && Math.abs(p.x - CX) <= 140) {
+        press = { type: 'pill' };   // 点状态胶囊：重新弹出开关卡
+        return;
+      }
+      if (p.y >= 190 && p.y <= 390 && Math.abs(p.x - CX) <= 185) {
+        press = { type: 'detail' }; // 点图标/名称：进完整控制
+        return;
+      }
+      press = { type: 'dismiss' };  // 环内空白：取消选中回全屋 13
+    }
+  });
+
+  cvs.addEventListener('pointermove', e => {
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    if (press && press.type === 'slider') {
+      updateSlider(p);
+      return;
+    }
+    if (!drag) return;
+    const ang = Math.atan2(p.y - HCY, p.x - CX) * 180 / Math.PI;
+    const d = angDiff(ang, drag.lastAngle);
+    drag.lastAngle = ang;
+    if (Math.abs(d) > 30) return;
+    drag.total += d;
+    if (!drag.moved) {
+      const far = Math.hypot(p.x - drag.x0, p.y - drag.y0) > 14;
+      if (Math.abs(drag.total) < 4 && !far) return;
+      drag.moved = true;
+    }
+    const now = performance.now();
+    const dt = Math.max(4, now - drag.t);
+    drag.t = now;
+    const prev = rot;
+    rot += d;
+    const v = (rot - prev) / dt;
+    drag.vel = 0.65 * drag.vel + 0.35 * v;
+    pick = focusIdx(rot);
+  });
+
+  function release() {
+    const now = performance.now();
+    if (drag) {
+      if (drag.moved) {
+        const target = Math.round((rot + drag.vel * 150) / STEP) * STEP;
+        const dist = Math.abs(target - rot);
+        spin = { from: rot, to: target, t0: now, dur: clamp(240 + dist * 3.2, 260, 560) };
+        settleAt = 0;
+      } else if (drag.downIdx !== null && drag.downIdx >= 0) {
+        const k = drag.downIdx;
+        const dist = Math.abs(rotFor(k, rot) - rot);
+        spin = { from: rot, to: rotFor(k, rot), t0: now, dur: clamp(200 + dist * 3.2, 220, 520) };
+        pick = k;
+        settleAt = 0;
+        cardAutoHidden = false;
+      }
+      drag = null;
+      return;
+    }
+    if (!press) return;
+    const act = press;
+    press = null;
+    const item = pressItem >= 0 ? DEVICES[pressItem] : null;
+    lastAct = now;
+    switch (act.type) {
+      case 'power':
+        if (item && item.online) { item.active = !item.active; cardAutoHidden = false; }
+        break;
+      case 'curtain':
+        if (item && item.online) { item.active = !!act.v; cardAutoHidden = false; }
+        break;
+      case 'minus':
+        if (item) item.temp = clamp((item.temp || 26) - 1, 16, 30);
+        break;
+      case 'plus':
+        if (item) item.temp = clamp((item.temp || 26) + 1, 16, 30);
+        break;
+      case 'slider':
+        break;
+      case 'view':
+        if (item) showToast(`打开「${item.full}」详情页`);
+        break;
+      case 'detail':
+        if (pick !== null) showToast(`打开「${DEVICES[pick].full}」控制页`);
+        break;
+      case 'pill':
+        cardAutoHidden = false;
+        settleAt = now;
+        break;
+      case 'dismiss':
+        pick = null;
+        settleAt = 0;
+        cardAutoHidden = false;
+        break;
+      case 'lib':
+        showToast('进入设备库');
+        break;
+    }
+  }
+  cvs.addEventListener('pointerup', release);
+  cvs.addEventListener('pointercancel', () => { drag = null; press = null; });
+
+  // 便于看各类型卡片： #pick=9（水暖毯） #pick=7（吸顶灯） #pick=0（空调） #pick=8（窗帘） #pick=14（扫地机）
+  let auto = true;
+  const hash = location.hash.replace(/^#/, '');
+  const pm = /pick=(\d+)/.exec(hash);
+  if (pm) {
+    const k = parseInt(pm[1], 10);
+    if (k >= 0 && k < N) {
+      rot = rotFor(k, 0);
+      pick = k;
+      auto = false;
+      if (/card=1/.test(hash) || hash === 'pick=' + k) {
+        // 便于截图/分享：直接展示卡片完全弹出后的样子
+        cardAnim = 1;
+        cardTarget = 1;
+        settleAt = 1;
+        lastAct = performance.now() + 1e9;
+      }
+    }
+  }
+  // 自动转到「水暖毯」，停稳后弹出它的大开关
+  setTimeout(() => {
+    if (auto && pick === null && !drag && !spin) {
+      const k = 9;
+      spin = { from: rot, to: rotFor(k, rot), t0: performance.now(), dur: 1150 };
+    }
+  }, 800);
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
