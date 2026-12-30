@@ -192,7 +192,6 @@ class DialPagerView @JvmOverloads constructor(
         offset = pageIndex.toFloat()
         hits = emptyList()
         glows.clear()
-        homeShownAt = 0L
         homeSector = null
         homePick = null
         homeGeom = null
@@ -256,11 +255,19 @@ class DialPagerView @JvmOverloads constructor(
     private val tfBold = Typeface.create("sans-serif", Typeface.BOLD)
     private val iconCache = HashMap<Int, Drawable>()
     private val path = Path()
+    // 60 根刻度线的方向预计算一次，避免每帧 58 次三角函数
+    private val tickCos = FloatArray(60)
+    private val tickSin = FloatArray(60)
 
     init {
         // Keep the dial on the window canvas without a cached hardware layer.
         setLayerType(LAYER_TYPE_NONE, null)
         isClickable = true
+        for (i in 0 until 60) {
+            val a = Math.toRadians((i * 6f - 90f).toDouble())
+            tickCos[i] = cos(a).toFloat()
+            tickSin[i] = sin(a).toFloat()
+        }
     }
 
     fun attach(repository: HassRepository, l: Listener) {
@@ -273,8 +280,9 @@ class DialPagerView @JvmOverloads constructor(
     fun setPage(target: Int, animate: Boolean = true) {
         val t = floorMod(target, pageCount)
         if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
-        homeShownAt = 0L
         if (t != pageIndex) {
+            // 翻页离开/回到全屋都不重播入场动画，滑到全屋时直接整屏就位
+            homeIntroDone = true
             homeSector = null
             homePick = null
             cancelHomeScrollAnim()
@@ -331,8 +339,8 @@ class DialPagerView @JvmOverloads constructor(
         homeGeom = null
         cancelHomeScrollAnim()
         collapseLightsImmediate()
-        homeShownAt = 0L
         setPage(startIndex, false)
+        resetHomeIntro()   // 唤醒回全屋时重新播一次入场，不闪
         standby = true
         hits = emptyList()
         invalidate()
@@ -767,27 +775,40 @@ class DialPagerView @JvmOverloads constructor(
         drawTouchFeedback(canvas)
     }
 
+    // 背景与中心球底的全屏径向渐变：尺寸不变时缓存复用，不再每帧 new RadialGradient
+    private var bgKeyW = -1f
+    private var bgKeyH = -1f
+    private var bgShaderA: RadialGradient? = null
+    private var bgShaderB: RadialGradient? = null
+    private var hubShaderU = -1f
+    private var hubShaderA: RadialGradient? = null
+    private var hubShaderB: RadialGradient? = null
+
     private fun drawBackground(canvas: Canvas, w: Float, h: Float) {
+        val m = min(w, h)
+        if (bgShaderA == null || bgKeyW != w || bgKeyH != h) {
+            bgKeyW = w
+            bgKeyH = h
+            bgShaderA = RadialGradient(
+                cx, cy - m * 0.10f, m * 0.78f,
+                intArrayOf(0xFF1B2330.toInt(), 0xFF0E131A.toInt(), 0xFF070A0E.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            bgShaderB = RadialGradient(
+                cx, cy - dm(290f), dm(280f),
+                intArrayOf(0x1A5A96FF, 0x00000000),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
         fill.style = Paint.Style.FILL
         fill.shader = null
         fill.color = C.BG_EDGE
         canvas.drawRect(0f, 0f, w, h, fill)
-
-        val m = min(w, h)
-        fill.shader = RadialGradient(
-            cx, cy - m * 0.10f, m * 0.78f,
-            intArrayOf(0xFF1B2330.toInt(), 0xFF0E131A.toInt(), 0xFF070A0E.toInt()),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fill.shader = bgShaderA
         canvas.drawRect(0f, 0f, w, h, fill)
-
-        fill.shader = RadialGradient(
-            cx, cy - dm(290f), dm(280f),
-            intArrayOf(0x1A5A96FF, 0x00000000),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fill.shader = bgShaderB
         canvas.drawRect(0f, 0f, w, h, fill)
         fill.shader = null
     }
@@ -802,15 +823,13 @@ class DialPagerView @JvmOverloads constructor(
             // 12 点方位（正上方）不画刻度：那一根竖线在时钟页顶上像多出来的“1”，整圈也不缺它
             // 6 点方位让位给麦克风小图标（底部页点下方），同样不画
             if (i == 0 || i == 30) continue
-            val deg = i * 6f - 90f
             // 3/6/9 三个整点刻度加长加点亮，与 5 分钟刻度形成层次
             val quarter = i % 15 == 0
             val major = i % 5 == 0
-            val a = Math.toRadians(deg.toDouble())
             val r1 = dm(when { quarter -> 350f; major -> 358f; else -> 370f })
             val r2 = dm(380f)
-            val c = cos(a).toFloat()
-            val s = sin(a).toFloat()
+            val c = tickCos[i]
+            val s = tickSin[i]
             stroke.strokeWidth = dm(when { quarter -> 2.8f; major -> 2f; else -> 1f })
             stroke.color = when {
                 quarter -> 0x52FFFFFF.toInt()
@@ -854,20 +873,25 @@ class DialPagerView @JvmOverloads constructor(
 
     private fun drawHubBase(canvas: Canvas) {
         val r = dm(144f)
+        if (hubShaderA == null || hubShaderU != u) {
+            hubShaderU = u
+            hubShaderA = RadialGradient(
+                cx, cy, r * 1.55f,
+                intArrayOf(0x1F5A96FF, 0x00000000),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            hubShaderB = RadialGradient(
+                cx, cy - r * 0.36f, r * 1.9f,
+                intArrayOf(0x3D4A76AC, 0xB8121820.toInt()),
+                floatArrayOf(0f, 0.72f),
+                Shader.TileMode.CLAMP
+            )
+        }
         fill.style = Paint.Style.FILL
-        fill.shader = RadialGradient(
-            cx, cy, r * 1.55f,
-            intArrayOf(0x1F5A96FF, 0x00000000),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fill.shader = hubShaderA
         canvas.drawCircle(cx, cy, r * 1.55f, fill)
-        fill.shader = RadialGradient(
-            cx, cy - r * 0.36f, r * 1.9f,
-            intArrayOf(0x3D4A76AC, 0xB8121820.toInt()),
-            floatArrayOf(0f, 0.72f),
-            Shader.TileMode.CLAMP
-        )
+        fill.shader = hubShaderB
         canvas.drawCircle(cx, cy, r, fill)
         fill.shader = null
         stroke.shader = null
@@ -1501,7 +1525,10 @@ class DialPagerView @JvmOverloads constructor(
 
     private val HOME_K = 5          // 每段弧带一屏最多露出的圆点数
     private val HOME_MARGIN = 12f   // 弧带两端留白（度）
-    private var homeShownAt = 0L
+    private val HOME_INTRO_DONE = 1_000_000L
+    // 入场动画只播一次（启动 / 待机唤醒）：翻页滑回全屋不重播，否则到位瞬间会整屏闪一下
+    private var homeIntroStart = 0L
+    private var homeIntroDone = false
     /** 首页扇区盘当前选中的房间（null = 全屋） */
     private var homeSector: String? = null
     private var homePick: HomePick? = null
@@ -1509,6 +1536,25 @@ class DialPagerView @JvmOverloads constructor(
     private var homeArc: HomeArc? = null
     private var homeScrollAnim: ValueAnimator? = null
     private val homeOffsets = HashMap<String, Float>()
+
+    /** 全屋清单 + 房间分组：只在设备状态/绑定真正变化时重建，滑动动画期间每帧直接复用 */
+    private class HomeModel(
+        val cells: List<HomeCell>,
+        val groups: LinkedHashMap<String, ArrayList<HomeCell>>
+    )
+
+    private var homeModelCache: HomeModel? = null
+    private var homeModelStates: Map<String, HassState>? = null
+    private var homeModelBindings: EntityBindings? = null
+    private var homeModelConnected = false
+    // 已开圆点的柔光渐变按颜色缓存（以原点为心、固定半径，绘制时用画布变换定位缩放）
+    private val homeGlowCache = HashMap<Int, RadialGradient>()
+    private var homeGlowR = 0f
+
+    private fun resetHomeIntro() {
+        homeIntroStart = 0L
+        homeIntroDone = false
+    }
 
     private fun selectHomeSector(name: String?) {
         homeSector = if (name != null && homeSector == name) null else name
@@ -1607,6 +1653,23 @@ class DialPagerView @JvmOverloads constructor(
         })
         homeScrollAnim = anim
         anim.start()
+    }
+
+    /** 取缓存的首页清单：设备状态、绑定或连接状态没变就复用上次结果 */
+    private fun homeModel(states: Map<String, HassState>, b: EntityBindings): HomeModel {
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val cached = homeModelCache
+        if (cached != null && homeModelStates === states && homeModelConnected == connected &&
+            (homeModelBindings === b || homeModelBindings == b)) return cached
+        val cells = homeCells(states, b)
+        val groups = LinkedHashMap<String, ArrayList<HomeCell>>()
+        for (c in cells) groups.getOrPut(c.group.ifBlank { "全屋" }) { ArrayList() }.add(c)
+        return HomeModel(cells, groups).also {
+            homeModelCache = it
+            homeModelStates = states
+            homeModelBindings = b
+            homeModelConnected = connected
+        }
     }
 
     /** 全屋总览的设备清单：按房间页顺序汇总四角 + 房间灯（按房间分组），再补扫地机和打印机。 */
@@ -1710,13 +1773,30 @@ class DialPagerView @JvmOverloads constructor(
         stroke.style = Paint.Style.STROKE
         stroke.shader = null
         if (on) {
-            val g = r * 2.15f
-            fill.shader = RadialGradient(
-                x, y, g,
-                intArrayOf(argb(0.24f * alpha, color), argb(0.06f * alpha, color), 0x00000000),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(x, y, g, fill)
+            // 柔光渐变按颜色缓存，避免每帧给每个已开设备新建 RadialGradient（滑动时容易掉帧）
+            val base = dm(32f)
+            if (homeGlowR != base) {
+                homeGlowR = base
+                homeGlowCache.clear()
+            }
+            var glow = homeGlowCache[color]
+            if (glow == null) {
+                glow = RadialGradient(
+                    0f, 0f, base * 2.15f,
+                    intArrayOf(argb(1f, color), argb(0.25f, color), 0x00000000),
+                    floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+                )
+                homeGlowCache[color] = glow
+            }
+            val s = r / base
+            fill.shader = glow
+            fill.alpha = (alpha * 0.24f * 255f).toInt().coerceIn(0, 255)
+            canvas.save()
+            canvas.translate(x, y)
+            canvas.scale(s, s)
+            canvas.drawCircle(0f, 0f, base * 2.15f, fill)
+            canvas.restore()
+            fill.alpha = 255
             fill.shader = null
             fill.color = argb(0.22f * alpha, color)
             canvas.drawCircle(x, y, r, fill)
@@ -1836,7 +1916,9 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        val cells = homeCells(states, b)
+        // 设备清单 + 房间分组走缓存：滑动/滚动动画每帧直接复用，不再每帧重算 16 台设备的名称列表
+        val model = homeModel(states, b)
+        val cells = model.cells
         if (cells.isEmpty()) {
             drawHubBase(canvas)
             setText(dm(30f), C.TEXT, 0.02f, 1)
@@ -1847,12 +1929,7 @@ class DialPagerView @JvmOverloads constructor(
             return
         }
 
-        // 按房间分组（保持房间页顺序）
-        val groupMap = LinkedHashMap<String, ArrayList<HomeCell>>()
-        for (c in cells) {
-            val g = c.group.ifBlank { "全屋" }
-            groupMap.getOrPut(g) { ArrayList() }.add(c)
-        }
+        val groupMap = model.groups
         val groupOrder = groupMap.keys.toList()
         if (homeSector != null && groupMap[homeSector] == null) homeSector = null
         homePick?.let { pk ->
@@ -1869,14 +1946,16 @@ class DialPagerView @JvmOverloads constructor(
         val rIn = rMid - bandW / 2f
         val baseDotR = dm(32f)
 
-        val now = SystemClock.uptimeMillis()
         val stable = page == 0 && offset == pageIndex.toFloat() && animator == null
+        val introTotal = cells.size * 24L + 320L
         val appear: Long
-        if (stable) {
-            if (homeShownAt == 0L) homeShownAt = now
-            appear = (now - homeShownAt).coerceAtLeast(0L)
+        if (!stable || homeIntroDone) {
+            appear = HOME_INTRO_DONE
         } else {
-            appear = 1_000_000L
+            val now = SystemClock.uptimeMillis()
+            if (homeIntroStart == 0L) homeIntroStart = now
+            appear = (now - homeIntroStart).coerceAtLeast(0L)
+            if (appear >= introTotal) homeIntroDone = true
         }
         val bandAlpha = (appear / 220f).coerceIn(0f, 1f)
         fun ease(t: Float): Float = 1f - (1f - t) * (1f - t)
@@ -1968,8 +2047,6 @@ class DialPagerView @JvmOverloads constructor(
         }
 
         // 3) 设备圆点：进入首页时逐颗弹出（缩放 + 淡入）；选中设备放大、加光环并画在最上层
-        var totalDots = 0
-        for (sec in sectors) totalDots += sec.cells.size
         var dotBase = 0
         val picked = homePick
         for (sec in sectors) {
@@ -2091,7 +2168,7 @@ class DialPagerView @JvmOverloads constructor(
         }
 
         stroke.strokeCap = Paint.Cap.ROUND
-        if (stable && appear < totalDots * 24L + 320L) postInvalidateOnAnimation()
+        if (stable && !homeIntroDone) postInvalidateOnAnimation()
     }
 
     /** 弧带两端的小三角箭头：提示该方向还有没露出来的设备 */
