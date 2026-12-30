@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Orbit 全屋旋转环 · 原型</title>
+<style>
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: #04070b; color: #e8f0f8;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 16px; box-sizing: border-box; min-height: 100%;
+  }
+  canvas { display: block; width: min(86vmin, 720px); height: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .hint { max-width: 660px; font-size: 13px; line-height: 1.8; color: #8fa3b7; text-align: center; }
+  .hint b { color: #d9e6f2; font-weight: 500; }
+  .hint span { display: inline-block; padding: 1px 8px; margin: 0 2px; border: 1px solid rgba(255,255,255,.14); border-radius: 9px; color: #cfe0ee; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="dial"></canvas>
+<div class="hint">
+  <b>全屋 16 台设备排在一个整圆环上，没有分隔线</b>。在环上按住<b>转动整个环</b>，转盘带惯性、松手吸附，<br>
+  正对顶部焦点的设备自动选中，中间显示它的名字和状态。<br>
+  <span>拖圆环</span>旋转整盘　<span>点圆点</span>把它转到焦点并选中　<span>点中间</span>开控制　<span>点环外空白</span>回到全屋 13
+</div>
+<script>
+(() => {
+  const cvs = document.getElementById('dial');
+  const ctx = cvs.getContext('2d');
+  const SIZE = 800;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = SIZE * dpr;
+  cvs.height = SIZE * dpr;
+  ctx.scale(dpr, dpr);
+
+  const CX = 400, CY = 400, HCY = 411;
+  const R_MID = 281, BAND_W = 96;
+  const R_IN = R_MID - BAND_W / 2, R_OUT = R_MID + BAND_W / 2;
+  const DOT_R = 32;
+  const FONT = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  // 全屋所有设备排成一个环（按房间顺序只是列出来，界面上不再分房间）
+  const DEVICES = [
+    { full: '客厅空调', icon: 'ac',      color: '#4FC3F7', online: true,  active: false },
+    { full: '鱼缸',     icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+    { full: '电脑',     icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+    { full: '客厅大灯', icon: 'light',   color: '#FFB454', online: false, active: false, light: true },
+    { full: '客厅筒灯', icon: 'light',   color: '#FFB454', online: false, active: false, light: true },
+    { full: '电视',     icon: 'power',   color: '#3ED6C4', online: false, active: false },
+    { full: '卧室空调', icon: 'ac',      color: '#4FC3F7', online: true,  active: false },
+    { full: '吸顶灯',   icon: 'light',   color: '#FFB454', online: true,  active: false, light: true },
+    { full: '窗帘',     icon: 'curtain', color: '#A78BFA', online: true,  active: true },
+    { full: '水暖毯',   icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+    { full: '浴霸灯',   icon: 'light',   color: '#FFB454', online: true,  active: true, light: true },
+    { full: '浴霸加热', icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+    { full: '吹风',     icon: 'fan',     color: '#5AD8E6', online: true,  active: false },
+    { full: '换气',     icon: 'fan',     color: '#5AD8E6', online: true,  active: false },
+    { full: '扫地机 P10 Pro', icon: 'vac',     color: '#5FD68B', online: true, active: true },
+    { full: '打印机',         icon: 'printer', color: '#7C9CFF', online: true, active: false },
+  ];
+  const N = DEVICES.length;
+  const STEP = 360 / N;   // 每台设备间隔 22.5°
+
+  let rot = 0;            // 整环当前旋转角（度），圆点 i 的角度 = -90 + i*STEP + rot
+  let pick = null;        // 选中的设备下标（焦点位置那台）
+  let spin = null;        // { from, to, t0, dur }
+  let drag = null;        // { lastAngle, moved, total, vel, t, x0, y0, downIdx }
+  let downCenter = false;
+  let downBg = false;
+  let pressIdx = null;
+  let toast = { text: '', until: 0 };
+
+  const rad = d => d * Math.PI / 180;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  function angDiff(a, b) {
+    let d = (a - b) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
+  function hexRgb(h) {
+    h = h.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function rgba(h, a) {
+    const [r, g, b] = hexRgb(h);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  function mix(a, b, t) {
+    const A = hexRgb(a), B = hexRgb(b);
+    const c = A.map((v, i) => Math.round(v + (B[i] - v) * t));
+    return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+  // 当前正对顶部焦点（-90°）的设备下标
+  function focusIdx(r) {
+    return ((Math.round(-r / STEP) % N) + N) % N;
+  }
+  // 圆点 i 的角度
+  function dotAngle(i, r) { return -90 + i * STEP + r; }
+  function dotPos(i, r) {
+    const a = rad(dotAngle(i, r));
+    return { x: CX + R_MID * Math.cos(a), y: HCY + R_MID * Math.sin(a) };
+  }
+  // 目标：让设备 k 对准顶部（取离当前 rot 最近的那个等价角）
+  function rotFor(k, from) {
+    let t = -k * STEP;
+    while (t - from > 180) t -= 360;
+    while (t - from < -180) t += 360;
+    return t;
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawIcon(kind, x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    const s = size / 2;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (kind === 'light') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.18, s * 0.48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.3, s * 0.55);
+      ctx.lineTo(s * 0.3, s * 0.55);
+      ctx.moveTo(-s * 0.18, s * 0.82);
+      ctx.lineTo(s * 0.18, s * 0.82);
+      ctx.stroke();
+    } else if (kind === 'ac') {
+      ctx.lineWidth = s * 0.16;
+      for (let k = 0; k < 3; k++) {
+        ctx.save();
+        ctx.rotate(k * Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.85);
+        ctx.lineTo(0, s * 0.85);
+        ctx.stroke();
+        for (const dir of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(-s * 0.22, dir * s * 0.5);
+          ctx.lineTo(0, dir * s * 0.78);
+          ctx.lineTo(s * 0.22, dir * s * 0.5);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    } else if (kind === 'curtain') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.85, -s * 0.78);
+      ctx.lineTo(s * 0.85, -s * 0.78);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.7, -s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.08, -s * 0.15, -s * 0.42, s * 0.82);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(s * 0.7, -s * 0.6);
+      ctx.quadraticCurveTo(s * 0.08, -s * 0.15, s * 0.42, s * 0.82);
+      ctx.stroke();
+    } else if (kind === 'fan') {
+      ctx.lineWidth = s * 0.17;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.85, i * s * 0.46);
+        ctx.bezierCurveTo(-s * 0.25, i * s * 0.46 - s * 0.32, s * 0.25, i * s * 0.46 + s * 0.32, s * 0.85, i * s * 0.46);
+        ctx.stroke();
+      }
+    } else if (kind === 'vac') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.arc(0, s * 0.14, s * 0.64, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, s * 0.14, s * 0.17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.rect(-s * 0.26, -s * 0.86, s * 0.52, s * 0.32);
+      ctx.fill();
+    } else if (kind === 'printer') {
+      ctx.lineWidth = s * 0.16;
+      ctx.beginPath();
+      ctx.rect(-s * 0.44, -s * 0.84, s * 0.88, s * 0.46);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.rect(-s * 0.8, -s * 0.32, s * 1.6, s * 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.38, s * 0.76);
+      ctx.lineTo(s * 0.38, s * 0.76);
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = s * 0.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.55, -Math.PI / 3, Math.PI * 4 / 3);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.9);
+      ctx.lineTo(0, -s * 0.1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTopChip() {
+    const w = 172, h = 36, x = CX - w / 2, y = 34;
+    roundRect(x, y, w, h, 18);
+    ctx.fillStyle = 'rgba(255,255,255,0.055)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + 26, y + h / 2, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#4ADE80';
+    ctx.fill();
+    ctx.fillStyle = '#B9C9DA';
+    ctx.font = `500 18px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('全屋 · 已连接', x + 38, y + h / 2 + 1);
+  }
+
+  // 一条完整无分隔的圆环：深色玻璃弧带 + 内外细边 + 顶部一段焦点高亮弧
+  function drawRing(spinT) {
+    ctx.lineCap = 'butt';
+    // 环带底
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_MID, 0, Math.PI * 2);
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.stroke();
+    // 环带内侧一点柔和的暗边（让带子有厚度）
+    const rg = ctx.createRadialGradient(CX, HCY, R_IN, CX, HCY, R_OUT);
+    rg.addColorStop(0, 'rgba(4,8,13,0.42)');
+    rg.addColorStop(0.42, 'rgba(255,255,255,0.018)');
+    rg.addColorStop(1, 'rgba(255,255,255,0.035)');
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_MID, 0, Math.PI * 2);
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = rg;
+    ctx.stroke();
+    // 内外细描边
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_OUT, 0, Math.PI * 2);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_IN, 0, Math.PI * 2);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.stroke();
+    // 顶部受光：环带上半圈一层高光，转得越快越亮
+    const topG = ctx.createLinearGradient(0, HCY - R_OUT, 0, HCY - R_MID + 12);
+    topG.addColorStop(0, `rgba(255,255,255,${0.09 + 0.13 * spinT})`);
+    topG.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_MID, rad(-90 - 48), rad(-90 + 48));
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = topG;
+    ctx.stroke();
+
+    // 刻在环上的细刻度：静止很淡，转动时亮起，强化转起来的动感
+    const tickA = 0.06 + 0.5 * spinT;
+    for (let i = 0; i < N; i++) {
+      const a = rad(-90 + (i + 0.5) * STEP + rot);
+      const c = Math.cos(a), s = Math.sin(a);
+      ctx.beginPath();
+      ctx.moveTo(CX + (R_OUT - 15) * c, HCY + (R_OUT - 15) * s);
+      ctx.lineTo(CX + (R_OUT - 4) * c, HCY + (R_OUT - 4) * s);
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = `rgba(190,228,240,${tickA})`;
+      ctx.stroke();
+    }
+    // 速度流光：转动时贴着环外缘绕行的三段浅青弧
+    if (spinT > 0.03) {
+      const ba = rad(rot * 1.5 - 90);
+      for (let k = 0; k < 3; k++) {
+        const a0 = ba + k * rad(120);
+        ctx.beginPath();
+        ctx.arc(CX, HCY, R_OUT + 4, a0, a0 + rad(10 + 30 * spinT));
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = `rgba(125,233,219,${0.36 * spinT})`;
+        ctx.stroke();
+      }
+    }
+    // 顶部焦点弧：内外双弧 + 指向环内的三角，转盘时亮度随速度稍微加强
+    const glow = 0.78 + (spinT || 0) * 0.22;
+    ctx.save();
+    ctx.shadowColor = 'rgba(125,233,219,0.85)';
+    ctx.shadowBlur = 16;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_IN - 10, rad(-90 - 8), rad(-90 + 8));
+    ctx.lineWidth = 4.4;
+    ctx.strokeStyle = `rgba(125,233,219,${glow})`;
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_IN - 3, rad(-90 - 9), rad(-90 + 9));
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = 'rgba(125,233,219,0.30)';
+    ctx.stroke();
+    // 焦点三角：从焦点弧指向圆心方向
+    ctx.beginPath();
+    ctx.moveTo(CX, HCY - R_IN + 20);
+    ctx.lineTo(CX - 7, HCY - R_IN + 6);
+    ctx.lineTo(CX + 7, HCY - R_IN + 6);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(125,233,219,${glow})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function dotRipples(x, y, r, alpha, now) {
+    const phase = (now % 2200) / 2200;
+    for (let k = 0; k < 2; k++) {
+      const pt = (phase + k * 0.5) % 1;
+      const rr = r + 9 + pt * 26;
+      ctx.beginPath();
+      ctx.arc(x, y, rr, 0, Math.PI * 2);
+      ctx.lineWidth = 2.6 * (1 - pt) + 0.6;
+      ctx.strokeStyle = `rgba(125,233,219,${0.45 * (1 - pt) * alpha})`;
+      ctx.stroke();
+    }
+  }
+
+  function drawDot(x, y, r, item, alpha, picked, now) {
+    const col = item.color;
+    const on = item.online && item.active;
+    if (picked) {
+      // 选中态：呼吸涟漪 + 外层柔光 + 发亮主环 + 玻璃高光
+      dotRipples(x, y, r, alpha, now);
+      const halo = r + 16;
+      const hg = ctx.createRadialGradient(x, y, r * 0.7, x, y, halo);
+      hg.addColorStop(0, `rgba(125,233,219,${0.40 * alpha})`);
+      hg.addColorStop(0.72, `rgba(125,233,219,${0.14 * alpha})`);
+      hg.addColorStop(1, 'rgba(125,233,219,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath();
+      ctx.arc(x, y, halo, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.shadowColor = on ? rgba(col, 0.95) : 'rgba(125,233,219,0.95)';
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 8, 0, Math.PI * 2);
+      ctx.lineWidth = 3.4;
+      ctx.strokeStyle = on ? rgba(col, 0.95 * alpha) : `rgba(125,233,219,${0.95 * alpha})`;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (on) {
+      const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r * 2.15);
+      g.addColorStop(0, rgba(col, (0.30 + (picked ? 0.16 : 0)) * alpha));
+      g.addColorStop(0.55, rgba(col, 0.09 * alpha));
+      g.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 2.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (on) {
+      ctx.fillStyle = rgba(col, (0.20 + (picked ? 0.16 : 0)) * alpha);
+      ctx.fill();
+      ctx.lineWidth = picked ? 2.8 : 2.2;
+      ctx.strokeStyle = rgba(col, (picked ? 1 : 0.85) * alpha);
+      ctx.stroke();
+    } else if (item.online) {
+      ctx.fillStyle = picked ? `rgba(255,255,255,${0.14 * alpha})` : `rgba(255,255,255,${0.07 * alpha})`;
+      ctx.fill();
+      ctx.lineWidth = picked ? 2.4 : 1.6;
+      ctx.strokeStyle = picked ? `rgba(255,255,255,${0.72 * alpha})` : `rgba(255,255,255,${0.20 * alpha})`;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = picked ? `rgba(255,255,255,${0.08 * alpha})` : `rgba(255,255,255,${0.035 * alpha})`;
+      ctx.fill();
+      ctx.lineWidth = picked ? 2.2 : 1.5;
+      ctx.strokeStyle = picked ? `rgba(255,255,255,${0.42 * alpha})` : `rgba(255,255,255,${0.085 * alpha})`;
+      ctx.stroke();
+    }
+    // 玻璃高光：左上角一道细亮弧，选中时更明显，像一颗立体的球
+    ctx.beginPath();
+    ctx.arc(x, y, r - 3.5, rad(-158), rad(-104));
+    ctx.lineWidth = picked ? 2.4 : 1.2;
+    ctx.strokeStyle = `rgba(255,255,255,${(picked ? 0.42 : 0.14) * alpha})`;
+    ctx.stroke();
+    let icol;
+    if (on) icol = item.light ? rgba('#FFE08A', alpha) : rgba(mix(col, '#FFFFFF', picked ? 0.6 : 0.35), alpha);
+    else if (item.online) icol = `rgba(${picked ? '255,255,255' : '230,238,246'},${(picked ? 1 : 0.92) * alpha})`;
+    else icol = `rgba(${picked ? '208,220,232' : '136,150,166'},${(picked ? 0.95 : 0.55) * alpha})`;
+    drawIcon(item.icon, x, y, r * 1.12, icol);
+  }
+
+  function drawCenter(now) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (pick !== null) {
+      const item = DEVICES[pick];
+      const on = item.online && item.active;
+      const icol = on ? (item.light ? '#FFE08A' : mix(item.color, '#FFFFFF', 0.35)) : (item.online ? '#E6EEF6' : '#7C8A9A');
+      const glowCol = on ? item.color : '#7DE9DB';
+      const pulse = 0.78 + 0.22 * Math.sin(now / 480);
+      // 中心被选中设备的类型色染色 + 缓慢呼吸
+      const glaze = ctx.createRadialGradient(CX, 344, 20, CX, 344, 240);
+      glaze.addColorStop(0, rgba(glowCol, (on ? 0.20 : 0.12) * pulse));
+      glaze.addColorStop(0.55, rgba(glowCol, 0.05 * pulse));
+      glaze.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glaze;
+      ctx.beginPath();
+      ctx.arc(CX, 344, 240, 0, Math.PI * 2);
+      ctx.fill();
+      // 从顶部选中的圆点向下打一束柔光到中心图标，聚焦感更强
+      const beam = ctx.createLinearGradient(0, HCY - R_IN - 8, 0, 336);
+      beam.addColorStop(0, rgba(glowCol, 0.17 * pulse));
+      beam.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(CX - 96, HCY - R_IN - 8);
+      ctx.lineTo(CX + 96, HCY - R_IN - 8);
+      ctx.lineTo(CX + 42, 336);
+      ctx.lineTo(CX - 42, 336);
+      ctx.closePath();
+      ctx.fill();
+      // 图标本体带发光
+      ctx.save();
+      ctx.shadowColor = glowCol;
+      ctx.shadowBlur = 16 + 8 * pulse;
+      drawIcon(item.icon, CX, 300, 68, icol);
+      ctx.restore();
+      const n = item.full.length;
+      const fs = n <= 3 ? 54 : n === 4 ? 48 : n <= 6 ? 40 : 32;
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,255,255,0.35)';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `600 ${fs}px ${FONT}`;
+      ctx.fillText(item.full, CX, 394);
+      ctx.restore();
+      // 状态做成小胶囊：已开跟随类型色，已关灰，离线更暗
+      const stText = on ? '已打开' : item.online ? '已关闭' : '离线';
+      const stCol = on ? item.color : item.online ? '#9FB1C4' : '#7C8A9A';
+      ctx.font = `500 24px ${FONT}`;
+      const sw = ctx.measureText(stText).width + 46;
+      ctx.save();
+      if (on) { ctx.shadowColor = rgba(item.color, 0.7); ctx.shadowBlur = 12; }
+      roundRect(CX - sw / 2, 424, sw, 40, 20);
+      ctx.fillStyle = on ? rgba(item.color, 0.16) : 'rgba(255,255,255,0.05)';
+      ctx.fill();
+      ctx.strokeStyle = on ? rgba(item.color, 0.62) : 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(CX - sw / 2 + 20, 444, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = stCol;
+      ctx.fill();
+      ctx.fillStyle = stCol;
+      ctx.textAlign = 'left';
+      ctx.fillText(stText, CX - sw / 2 + 32, 446);
+      ctx.textAlign = 'center';
+      ctx.font = `400 19px ${FONT}`;
+      ctx.fillStyle = 'rgba(130,150,172,0.95)';
+      ctx.fillText('点中间 · 打开控制', CX, 500);
+      return;
+    }
+    const on = DEVICES.reduce((n, it) => n + (it.online ? 1 : 0), 0);
+    ctx.fillStyle = '#EEF4FA';
+    ctx.font = `300 140px ${FONT}`;
+    ctx.fillText(String(on), CX, 378);
+    ctx.fillStyle = '#9FB1C4';
+    ctx.font = `400 28px ${FONT}`;
+    ctx.fillText(`在线 · 共 ${N} 台`, CX, 486);
+    ctx.font = `400 19px ${FONT}`;
+    ctx.fillStyle = 'rgba(110,126,145,0.85)';
+    ctx.fillText('转一下圆环选设备', CX, 532);
+  }
+
+  function drawToast(now) {
+    if (now >= toast.until) return;
+    ctx.font = `500 21px ${FONT}`;
+    const tw = ctx.measureText(toast.text).width;
+    const w = Math.min(660, tw + 56), h = 46, x = CX - w / 2, y = 596;
+    roundRect(x, y, w, h, 23);
+    ctx.fillStyle = 'rgba(16,25,37,0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125,233,219,0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = '#E8F0F8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(toast.text, CX, y + h / 2 + 1);
+  }
+
+  function frame(now) {
+    if (spin) {
+      let t = (now - spin.t0) / spin.dur;
+      if (t >= 1) {
+        rot = spin.to;
+        pick = focusIdx(rot);
+        spin = null;
+      } else {
+        // 轻微回弹吸附：超过一点再弹回，像有质量的转盘
+        const c1 = 0.82, c3 = c1 + 1;
+        const e = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+        rot = spin.from + (spin.to - spin.from) * e;
+        pick = focusIdx(rot);
+      }
+    }
+    const speed = drag ? clamp(Math.abs(drag.vel) / 0.9, 0, 1) : spin ? 0.6 : 0;
+
+    ctx.clearRect(0, 0, SIZE, SIZE);
+
+    const bg = ctx.createRadialGradient(CX, CY - 80, 30, CX, CY, 400);
+    bg.addColorStop(0, '#131d2b');
+    bg.addColorStop(0.62, '#0a111a');
+    bg.addColorStop(1, '#05090e');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(CX, CY, 398, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.stroke();
+
+    drawTopChip();
+    drawRing(speed);
+
+    // 选中的设备更突出：非选中整体压暗，选中放大更多并保留 100% 亮度
+    for (let i = 0; i < N; i++) {
+      const item = DEVICES[i];
+      const p = dotPos(i, rot);
+      const da = Math.abs(angDiff(dotAngle(i, rot), -90));   // 离顶部焦点的角度
+      const k = Math.cos(rad(Math.min(da, 180) / 2));        // 1（顶部）→ 0（正下方）
+      const depth = 0.80 + 0.28 * k;                         // 远小近大，转动时有转盘纵深
+      const dimA = 0.44 + 0.30 * k;
+      const isPick = pick === i;
+      const pressed = pressIdx === i;
+      const pop = isPick ? 1.28 + 0.03 * Math.sin(now / 480) : 0.94;
+      const r = DOT_R * depth * pop * (pressed ? 0.92 : 1);
+      drawDot(p.x, p.y, r, item, isPick ? 1 : dimA, isPick, now);
+    }
+
+    drawCenter(now);
+    drawToast(now);
+    requestAnimationFrame(frame);
+  }
+
+  function toLocal(e) {
+    const r = cvs.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * SIZE / r.width, y: (e.clientY - r.top) * SIZE / r.height };
+  }
+  function showToast(text) {
+    toast = { text, until: performance.now() + 1800 };
+  }
+  function hitDot(p, r) {
+    let best = -1, bestD = 1e9;
+    for (let i = 0; i < N; i++) {
+      const pos = dotPos(i, r);
+      const d = Math.hypot(p.x - pos.x, p.y - pos.y);
+      if (d < DOT_R * 1.15 && d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  cvs.addEventListener('pointerdown', e => {
+    cvs.setPointerCapture(e.pointerId);
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    pressIdx = null;
+    downCenter = false;
+    downBg = false;
+    const dx = p.x - CX, dy = p.y - HCY, r = Math.hypot(dx, dy);
+    const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (r >= R_IN - 16 && r <= R_OUT + 18) {
+      pressIdx = hitDot(p, rot);
+      drag = { lastAngle: ang, moved: false, total: 0, vel: 0, t: performance.now(), x0: p.x, y0: p.y, downIdx: pressIdx };
+      spin = null;
+    } else if (r < R_IN - 16) {
+      downCenter = true;
+    } else {
+      downBg = true;
+    }
+  });
+
+  cvs.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    const ang = Math.atan2(p.y - HCY, p.x - CX) * 180 / Math.PI;
+    const d = angDiff(ang, drag.lastAngle);
+    drag.lastAngle = ang;
+    if (Math.abs(d) > 30) return;
+    drag.total += d;
+    if (!drag.moved) {
+      const far = Math.hypot(p.x - drag.x0, p.y - drag.y0) > 14;
+      if (Math.abs(drag.total) < 4 && !far) return;
+      drag.moved = true;
+      pressIdx = null;
+    }
+    const now = performance.now();
+    const dt = Math.max(4, now - drag.t);
+    drag.t = now;
+    const prev = rot;
+    rot += d;
+    const v = (rot - prev) / dt;
+    drag.vel = 0.65 * drag.vel + 0.35 * v;
+    pick = focusIdx(rot);
+  });
+
+  function release() {
+    if (drag) {
+      if (drag.moved) {
+        // 松手惯性：按速度多滑一段，再吸附到最近的一格（设备对准顶部）
+        const target = Math.round((rot + drag.vel * 150) / STEP) * STEP;
+        const dist = Math.abs(target - rot);
+        spin = { from: rot, to: target, t0: performance.now(), dur: clamp(240 + dist * 3.2, 260, 560) };
+      } else if (drag.downIdx !== null && drag.downIdx >= 0) {
+        // 轻点圆点：把整环转到它对准顶部，并选中它
+        const k = drag.downIdx;
+        const dist = Math.abs(rotFor(k, rot) - rot);
+        spin = { from: rot, to: rotFor(k, rot), t0: performance.now(), dur: clamp(200 + dist * 3.2, 220, 520) };
+        pick = k;
+      }
+    } else if (downCenter) {
+      if (pick !== null) showToast(`打开「${DEVICES[pick].full}」控制页`);
+      else showToast('进入设备库');
+    } else if (downBg) {
+      pick = null;
+    }
+    pressIdx = null;
+    drag = null;
+    downCenter = false;
+    downBg = false;
+  }
+  cvs.addEventListener('pointerup', release);
+  cvs.addEventListener('pointercancel', release);
+
+  // 便于分享/调试： #pick=8 直接让第 8 台（窗帘）对准焦点并选中
+  if (location.hash.startsWith('#pick=')) {
+    const k = parseInt(location.hash.slice(6), 10);
+    if (k >= 0 && k < N) {
+      rot = rotFor(k, 0);
+      pick = k;
+    }
+  }
+
+  // 打开页面后自动转半圈到「窗帘」并选中，直接看到转速流光、回弹吸附和选中光效（手指一按即可打断）
+  setTimeout(() => {
+    if (pick === null && !drag && !spin) {
+      const k = 8;
+      spin = { from: rot, to: rotFor(k, rot), t0: performance.now(), dur: 1150 };
+    }
+  }, 900);
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

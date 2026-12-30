@@ -32,6 +32,7 @@ import android.widget.TextView
 import com.orbit.hass.data.DeviceFunctions
 import com.orbit.hass.data.DialFunction
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.drawable.DrawableCompat
 import com.orbit.hass.R
@@ -192,11 +193,10 @@ class DialPagerView @JvmOverloads constructor(
         offset = pageIndex.toFloat()
         hits = emptyList()
         glows.clear()
-        homeSector = null
-        homePick = null
-        homeGeom = null
-        homeOffsets.clear()
-        cancelHomeScrollAnim()
+        cancelHomeSpin()
+        homeDrag = null
+        homePickIdx = null
+        handler.removeCallbacks(homePulse)
     }
 
     private var offset = 0f
@@ -281,11 +281,11 @@ class DialPagerView @JvmOverloads constructor(
         val t = floorMod(target, pageCount)
         if (t == pageIndex && animator?.isRunning != true && offset == pageIndex.toFloat()) return
         if (t != pageIndex) {
-            // 翻页离开/回到全屋都不重播入场动画，滑到全屋时直接整屏就位
-            homeIntroDone = true
-            homeSector = null
-            homePick = null
-            cancelHomeScrollAnim()
+            // 翻页离开全屋：清掉选中与旋转动画，回来时直接显示全屋在线数
+            cancelHomeSpin()
+            homeDrag = null
+            homePickIdx = null
+            handler.removeCallbacks(homePulse)
             collapseLightsImmediate()
             vacProgramsOpen = false
         }
@@ -334,13 +334,12 @@ class DialPagerView @JvmOverloads constructor(
         dismissPicker()
         vacProgramsOpen = false
         resetTouch()
-        homeSector = null
-        homePick = null
-        homeGeom = null
-        cancelHomeScrollAnim()
+        cancelHomeSpin()
+        homeDrag = null
+        homePickIdx = null
+        handler.removeCallbacks(homePulse)
         collapseLightsImmediate()
         setPage(startIndex, false)
-        resetHomeIntro()   // 唤醒回全屋时重新播一次入场，不闪
         standby = true
         hits = emptyList()
         invalidate()
@@ -351,6 +350,10 @@ class DialPagerView @JvmOverloads constructor(
         if (vacProgramsOpen) { vacProgramsOpen = false; invalidate(); return true }
         if (lightsExpanded) {
             setLightsExpanded(false)
+            return true
+        }
+        if (!standby && page == 0 && pageIndex == 0 && homePickIdx != null) {
+            dismissHomePick()
             return true
         }
         if (standby || pageIndex != startIndex) {
@@ -445,7 +448,7 @@ class DialPagerView @JvmOverloads constructor(
     private fun resetTouch() {
         endPress()
         drag = null
-        homeArc = null
+        homeDrag = null
         downHit = null
         pressedId = null
         pressedState = null
@@ -459,10 +462,10 @@ class DialPagerView @JvmOverloads constructor(
         old?.cancel()
         collapseLightsImmediate()
         offset = pageIndex.toFloat()
-        homeSector = null
-        homePick = null
-        homeGeom = null
-        cancelHomeScrollAnim()
+        cancelHomeSpin()
+        homeDrag = null
+        homePickIdx = null
+        handler.removeCallbacks(homePulse)
         resetTouch()
         super.onDetachedFromWindow()
     }
@@ -497,64 +500,63 @@ class DialPagerView @JvmOverloads constructor(
                     longPressAction = longPressFor(hit)
                     if (longPressAction != null) handler.postDelayed(longPressRunnable, HOLD_MS)
                 }
-                // 首页扇区盘：按在可滚动的弧带上时，沿弧滑动滚动该房间的设备
-                if (page == 0) {
-                    val g = homeGeom
-                    if (g != null) {
-                        val rh = hypot(event.x - cx, event.y - g.hcy)
-                        if (rh >= g.rIn - dm(16f) && rh <= g.rOut + dm(16f)) {
-                            val ang = Math.toDegrees(Math.atan2((event.y - g.hcy).toDouble(), (event.x - cx).toDouble())).toFloat()
-                            val sec = g.sectors.firstOrNull {
-                                it.cells.size > HOME_K && abs(angDiff(ang, it.centerAngle)) <= it.span / 2f + 2f
-                            }
-                            if (sec != null) {
-                                cancelHomeScrollAnim()
-                                homeArc = HomeArc(sec.name, ang, event.x, event.y, SystemClock.uptimeMillis())
-                            }
-                        }
+                // 首页旋转环：按在环带上时，拖动旋转整环；轻点圆点则转到顶部并选中
+                if (page == 0 && animator == null && offset == pageIndex.toFloat()) {
+                    val hcy = homeHcy()
+                    val rr = hypot(event.x - cx, event.y - hcy)
+                    if (rr >= homeRIn() - dm(16f) && rr <= homeROut() + dm(18f)) {
+                        val ang = Math.toDegrees(Math.atan2((event.y - hcy).toDouble(), (event.x - cx).toDouble())).toFloat()
+                        cancelHomeSpin()
+                        homeDrag = HomeDrag(ang, event.x, event.y, SystemClock.uptimeMillis(), homeDotAt(event.x, event.y))
                     }
                 }
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                val arc = homeArc
-                if (arc != null && page == 0) {
-                    val g = homeGeom
-                    val sec = g?.sectors?.firstOrNull { it.name == arc.sector }
-                    if (g != null && sec != null) {
-                        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                            val ang = Math.toDegrees(Math.atan2((event.y - g.hcy).toDouble(), (event.x - cx).toDouble())).toFloat()
-                            val d = angDiff(ang, arc.lastAngle)
-                            arc.lastAngle = ang
-                            if (abs(d) <= 30f) {
-                                arc.total += d
-                                if (!arc.moved) {
-                                    val far = hypot(event.x - arc.x0, event.y - arc.y0) > dm(16f)
-                                    if (abs(arc.total) >= 3.5f || far) {
-                                        arc.moved = true
-                                        handler.removeCallbacks(longPressRunnable)
-                                        longPressAction = null
-                                        pressedKey = null
-                                    }
-                                }
-                                if (arc.moved) {
-                                    val now = SystemClock.uptimeMillis()
-                                    val dt = (now - arc.lastT).coerceAtLeast(4L)
-                                    arc.lastT = now
-                                    val minO = homeMinOff(sec.cells.size)
-                                    val maxO = homeMaxOff(sec.cells.size)
-                                    val prev = homeOffsets[sec.name] ?: minO
-                                    val next = (prev - d / homeStep(sec)).coerceIn(minO - 0.22f, maxO + 0.22f)
-                                    homeOffsets[sec.name] = next
-                                    val v = (next - prev) / dt
-                                    arc.vel = 0.7f * arc.vel + 0.3f * v
-                                    homeSector = null
-                                    homePick = HomePick(sec.name, homeNearestIndex(sec, next))
-                                    invalidate()
-                                    return true
+                val hd = homeDrag
+                if (hd != null && page == 0) {
+                    if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                        val hcy = homeHcy()
+                        val ang = Math.toDegrees(Math.atan2((event.y - hcy).toDouble(), (event.x - cx).toDouble())).toFloat()
+                        val d = angDiff(ang, hd.lastAngle)
+                        hd.lastAngle = ang
+                        if (abs(d) <= 30f) {
+                            hd.total += d
+                            if (!hd.moved) {
+                                val far = hypot(event.x - hd.x0, event.y - hd.y0) > dm(14f)
+                                if (abs(hd.total) >= 4f || far) {
+                                    hd.moved = true
+                                    handler.removeCallbacks(longPressRunnable)
+                                    longPressAction = null
+                                    pressedKey = null
+                                    downHit = null
                                 }
                             }
-                        } else if (arc.moved) {
-                            snapHomeSector(sec, arc.vel)
+                            if (hd.moved) {
+                                val now = SystemClock.uptimeMillis()
+                                val dt = (now - hd.lastT).coerceAtLeast(4L)
+                                hd.lastT = now
+                                val prev = homeRot
+                                homeRot += d
+                                val v = (homeRot - prev) / dt
+                                hd.vel = 0.65f * hd.vel + 0.35f * v
+                                val n = homeModelCache?.cells?.size ?: 0
+                                if (n > 0) homePickIdx = homeFocusIndex(homeRot, n)
+                                invalidate()
+                                return true
+                            }
+                        }
+                    } else {
+                        // ACTION_UP
+                        if (hd.moved) {
+                            snapHomeRing(hd.vel)
+                            homeDrag = null
+                            resetTouch()
+                            invalidate()
+                            return true
+                        } else {
+                            val idx = hd.downIndex
+                            homeDrag = null
+                            if (idx != null && sameTarget()) focusHomeCell(idx)
                             resetTouch()
                             invalidate()
                             return true
@@ -1477,7 +1479,7 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
-    // ---------------------------------------------------- home overview: room sector dial
+    // ---------------------------------------------------- home overview: spinning device ring
 
     private data class HomeCell(
         val key: String,
@@ -1491,120 +1493,64 @@ class DialPagerView @JvmOverloads constructor(
         val group: String = ""
     )
 
-    private class HomeSector(
-        val name: String,
-        val cells: List<HomeCell>,
-        val centerAngle: Float,
-        val span: Float,
-        val dotRadius: Float
-    )
-
-    /** 选中的设备圆点（中心显示详情，点中心打开控制） */
-    private data class HomePick(val sector: String, val index: Int)
-
-    /** 首页扇区盘最近一次绘制时的几何（触摸判定复用） */
-    private class HomeGeom(
-        val sectors: List<HomeSector>,
-        val hcy: Float,
-        val rMid: Float,
-        val rIn: Float,
-        val rOut: Float
-    )
-
-    /** 手指按在某段弧带上沿弧滑动：滚动该扇区的设备，松手吸附 */
-    private class HomeArc(
-        val sector: String,
+    /** 手指按在圆环上拖动旋转 */
+    private class HomeDrag(
         var lastAngle: Float,
         val x0: Float,
         val y0: Float,
         var lastT: Long,
+        val downIndex: Int?,
         var moved: Boolean = false,
         var total: Float = 0f,
         var vel: Float = 0f
     )
 
-    private val HOME_K = 5          // 每段弧带一屏最多露出的圆点数
-    private val HOME_MARGIN = 12f   // 弧带两端留白（度）
-    private val HOME_INTRO_DONE = 1_000_000L
-    // 入场动画只播一次（启动 / 待机唤醒）：翻页滑回全屋不重播，否则到位瞬间会整屏闪一下
-    private var homeIntroStart = 0L
-    private var homeIntroDone = false
-    /** 首页扇区盘当前选中的房间（null = 全屋） */
-    private var homeSector: String? = null
-    private var homePick: HomePick? = null
-    private var homeGeom: HomeGeom? = null
-    private var homeArc: HomeArc? = null
-    private var homeScrollAnim: ValueAnimator? = null
-    private val homeOffsets = HashMap<String, Float>()
+    /** 全屋清单：只在设备状态/绑定真正变化时重建，旋转动画每帧复用 */
+    private class HomeModel(val cells: List<HomeCell>)
 
-    /** 全屋清单 + 房间分组：只在设备状态/绑定真正变化时重建，滑动动画期间每帧直接复用 */
-    private class HomeModel(
-        val cells: List<HomeCell>,
-        val groups: LinkedHashMap<String, ArrayList<HomeCell>>
-    )
+    private var homeRot = 0f              // 整环旋转角（度）：设备 i 的角度 = -90 + i*step + homeRot
+    private var homePickIdx: Int? = null  // 当前选中（对准顶部焦点）的设备下标
+    private var homeDrag: HomeDrag? = null
+    private var homeSpin: ValueAnimator? = null
 
     private var homeModelCache: HomeModel? = null
     private var homeModelStates: Map<String, HassState>? = null
     private var homeModelBindings: EntityBindings? = null
     private var homeModelConnected = false
-    // 已开圆点的柔光渐变按颜色缓存（以原点为心、固定半径，绘制时用画布变换定位缩放）
+
+    // 径向/线性渐变按尺寸与颜色缓存（原点固定半径，绘制时用画布平移缩放定位），避免每帧新建
+    private var homeCacheU = 0f
     private val homeGlowCache = HashMap<Int, RadialGradient>()
-    private var homeGlowR = 0f
+    private val homeCenterGlowCache = HashMap<Int, RadialGradient>()
+    private val homeIconGlowCache = HashMap<Int, RadialGradient>()
+    private val homeBeamCache = HashMap<Int, LinearGradient>()
+    private var homeHaloGrad: RadialGradient? = null
+    private var homeHaloR = 0f
+    private val homeRect = RectF()
 
-    private fun resetHomeIntro() {
-        homeIntroStart = 0L
-        homeIntroDone = false
+    // 选中态的呼吸/涟漪：轻量节拍刷新（约 16fps）；静止且没有选中时不刷新
+    private val homePulse = Runnable {
+        if (!standby && page == 0 && pageIndex == 0 && homePickIdx != null &&
+            offset == pageIndex.toFloat() && animator == null) invalidate()
     }
 
-    private fun selectHomeSector(name: String?) {
-        homeSector = if (name != null && homeSector == name) null else name
-        if (name != null && homeSector == name) homePick = null
-        invalidate()
+    private fun homeHcy(): Float = cy + dm(12f)
+    private fun homeRMid(): Float = dm(250f)
+    private fun homeBandW(): Float = dm(86f)
+    private fun homeRIn(): Float = homeRMid() - homeBandW() / 2f
+    private fun homeROut(): Float = homeRMid() + homeBandW() / 2f
+
+    private fun homeStep(n: Int): Float = 360f / n
+    private fun homeDotAngle(i: Int, n: Int): Float = -90f + i * homeStep(n) + homeRot
+    private fun homeFocusIndex(rot: Float, n: Int): Int = floorMod(Math.round(-rot / homeStep(n)), n)
+
+    private fun homeRotFor(k: Int, from: Float, n: Int): Float {
+        val step = homeStep(n)
+        var t = -k * step
+        while (t - from > 180f) t -= 360f
+        while (t - from < -180f) t += 360f
+        return t
     }
-
-    private fun pickHomeCell(sec: String, idx: Int) {
-        homePick = HomePick(sec, idx)
-        homeSector = null
-        invalidate()
-    }
-
-    private fun onHomeCenterTap() {
-        val pk = homePick
-        if (pk != null) {
-            val cell = homeGeom?.sectors?.firstOrNull { it.name == pk.sector }?.cells?.getOrNull(pk.index)
-            if (cell != null) {
-                onHomeCellTap(cell)
-                return
-            }
-        }
-        if (homeSector != null) {
-            homeSector = null
-            invalidate()
-            return
-        }
-        listener?.onDevices()
-    }
-
-    private fun homeMinOff(count: Int): Float = if (count > HOME_K) 0f else (count - HOME_K) / 2f
-    private fun homeMaxOff(count: Int): Float =
-        if (count > HOME_K) (count - HOME_K).toFloat() else (count - HOME_K) / 2f
-
-    private fun homeUsable(sec: HomeSector): Float = (sec.span - HOME_MARGIN * 2f).coerceAtLeast(4f)
-    private fun homeStep(sec: HomeSector): Float = homeUsable(sec) / (HOME_K - 1)
-
-    /** 扇区当前滚动偏移（允许 ±0.25 格的过冲回弹） */
-    private fun homeOff(sec: HomeSector): Float {
-        val minO = homeMinOff(sec.cells.size)
-        val maxO = homeMaxOff(sec.cells.size)
-        val v = homeOffsets[sec.name] ?: minO
-        return v.coerceIn(minO - 0.25f, maxO + 0.25f)
-    }
-
-    private fun homeAngle(sec: HomeSector, i: Int): Float =
-        sec.centerAngle - homeUsable(sec) / 2f + (i - homeOff(sec)) * homeStep(sec)
-
-    private fun homeNearestIndex(sec: HomeSector, offset: Float): Int =
-        Math.round(offset + (HOME_K - 1) / 2f).coerceIn(0, sec.cells.size - 1)
 
     private fun angDiff(a: Float, b: Float): Float {
         var d = (a - b) % 360f
@@ -1613,46 +1559,116 @@ class DialPagerView @JvmOverloads constructor(
         return d
     }
 
-    private fun cancelHomeScrollAnim() {
-        val a = homeScrollAnim
-        homeScrollAnim = null
+    private fun cancelHomeSpin() {
+        val a = homeSpin
+        homeSpin = null
         a?.cancel()
     }
 
-    private fun snapHomeSector(sec: HomeSector, vel: Float) {
-        val minO = homeMinOff(sec.cells.size)
-        val maxO = homeMaxOff(sec.cells.size)
-        val from = homeOffsets[sec.name] ?: minO
-        val target = Math.round(from + vel * 170f).toFloat().coerceIn(minO, maxO)
-        cancelHomeScrollAnim()
-        homeOffsets[sec.name] = target
-        if (homePick?.sector == sec.name) homePick = HomePick(sec.name, homeNearestIndex(sec, target))
-        if (abs(target - from) < 0.001f) {
+    private fun blendWhite(color: Int, t: Float): Int {
+        val r = (color shr 16 and 0xFF)
+        val g = (color shr 8 and 0xFF)
+        val b = (color and 0xFF)
+        val rr = (r + (255 - r) * t).toInt().coerceIn(0, 255)
+        val gg = (g + (255 - g) * t).toInt().coerceIn(0, 255)
+        val bb = (b + (255 - b) * t).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+    }
+
+    /** 让整环转到 target：带轻微回弹吸附；lockPick=true 时中心直接锁定目标设备（点圆点），否则选中随焦点变化（拖动） */
+    private fun spinHomeRing(target: Float, minDur: Int, maxDur: Int, baseDur: Int, step: Float, lockPick: Boolean) {
+        val n = homeModelCache?.cells?.size ?: 0
+        if (n <= 0) return
+        val from = homeRot
+        val dist = abs(target - from)
+        cancelHomeSpin()
+        homePickIdx = homeFocusIndex(target, n)
+        if (dist < 0.01f) {
+            homeRot = target
             invalidate()
             return
         }
         val anim = ValueAnimator.ofFloat(from, target)
-        anim.duration = (240 + 60 * abs(target - from)).toLong().coerceAtMost(480L)
-        anim.interpolator = DecelerateInterpolator()
+        anim.duration = (baseDur + dist * 3.2f).toLong().coerceIn(minDur.toLong(), maxDur.toLong())
+        // 回弹幅度控制在半格以内，避免过冲时焦点跳到相邻设备
+        val tension = (0.82f * step / dist).coerceIn(0.18f, 0.82f)
+        anim.interpolator = OvershootInterpolator(tension)
         anim.addUpdateListener {
-            if (homeScrollAnim !== it) return@addUpdateListener
-            val v = it.animatedValue as Float
-            homeOffsets[sec.name] = v
-            if (homePick?.sector == sec.name) homePick = HomePick(sec.name, homeNearestIndex(sec, v))
+            if (homeSpin !== it) return@addUpdateListener
+            homeRot = it.animatedValue as Float
+            if (!lockPick) homePickIdx = homeFocusIndex(homeRot, n)
             invalidate()
         }
         anim.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
-                if (homeScrollAnim === animation) {
-                    homeScrollAnim = null
-                    homeOffsets[sec.name] = target
-                    if (homePick?.sector == sec.name) homePick = HomePick(sec.name, homeNearestIndex(sec, target))
+                if (homeSpin === animation) {
+                    homeSpin = null
+                    homeRot = target
+                    homePickIdx = homeFocusIndex(target, n)
                     invalidate()
                 }
             }
         })
-        homeScrollAnim = anim
+        homeSpin = anim
         anim.start()
+    }
+
+    /** 轻点某个圆点：整环转到它对准顶部并选中 */
+    private fun focusHomeCell(idx: Int) {
+        val n = homeModelCache?.cells?.size ?: return
+        if (idx !in 0 until n) return
+        val target = homeRotFor(idx, homeRot, n)
+        spinHomeRing(target, 220, 520, 200, homeStep(n), lockPick = true)
+        invalidate()
+    }
+
+    /** 拖动松手：按速度多滑一段再吸附到整格（设备对准顶部） */
+    private fun snapHomeRing(vel: Float) {
+        val n = homeModelCache?.cells?.size ?: return
+        val step = homeStep(n)
+        val target = Math.round((homeRot + vel * 140f) / step) * step
+        spinHomeRing(target, 260, 620, 240, step, lockPick = false)
+        invalidate()
+    }
+
+    private fun dismissHomePick() {
+        if (homePickIdx != null) {
+            homePickIdx = null
+            handler.removeCallbacks(homePulse)
+            invalidate()
+        }
+    }
+
+    private fun onHomeCenterTap() {
+        val cells = homeModelCache?.cells
+        val idx = homePickIdx
+        if (idx != null && cells != null && idx in cells.indices) {
+            onHomeCellTap(cells[idx])
+        } else {
+            listener?.onDevices()
+        }
+    }
+
+    /** 找出按下的位置是否落在某个圆点上 */
+    private fun homeDotAt(x: Float, y: Float): Int? {
+        val cells = homeModelCache?.cells ?: return null
+        val n = cells.size
+        if (n <= 0) return null
+        val hcy = homeHcy()
+        val rMid = homeRMid()
+        var best = -1
+        var bestD = Float.MAX_VALUE
+        for (i in 0 until n) {
+            val a = Math.toRadians(homeDotAngle(i, n).toDouble())
+            val px = cx + rMid * cos(a).toFloat()
+            val py = hcy + rMid * sin(a).toFloat()
+            val d = hypot(x - px, y - py)
+            if (d <= dm(42f) && d < bestD) {
+                bestD = d
+                best = i
+            }
+        }
+        return if (best >= 0) best else null
     }
 
     /** 取缓存的首页清单：设备状态、绑定或连接状态没变就复用上次结果 */
@@ -1662,17 +1678,17 @@ class DialPagerView @JvmOverloads constructor(
         if (cached != null && homeModelStates === states && homeModelConnected == connected &&
             (homeModelBindings === b || homeModelBindings == b)) return cached
         val cells = homeCells(states, b)
-        val groups = LinkedHashMap<String, ArrayList<HomeCell>>()
-        for (c in cells) groups.getOrPut(c.group.ifBlank { "全屋" }) { ArrayList() }.add(c)
-        return HomeModel(cells, groups).also {
+        return HomeModel(cells).also {
             homeModelCache = it
             homeModelStates = states
             homeModelBindings = b
             homeModelConnected = connected
+            val pk = homePickIdx
+            if (pk != null && pk !in cells.indices) homePickIdx = null
         }
     }
 
-    /** 全屋总览的设备清单：按房间页顺序汇总四角 + 房间灯（按房间分组），再补扫地机和打印机。 */
+    /** 全屋总览的设备清单：按房间页顺序汇总四角 + 房间灯，再补扫地机和打印机。 */
     private fun homeCells(states: Map<String, HassState>, b: EntityBindings): List<HomeCell> {
         val connected = repo.connection.value.kind == ConnKind.CONNECTED
         val ids = ArrayList<String>()
@@ -1750,7 +1766,7 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun onHomeCellTap(cell: HomeCell) {
-        // 圆点是设备：点开进设备详情，里面再用开关/模式等按钮操作
+        // 中心点开才是进设备详情 / 控制页（旋转环上点圆点只是把它转到焦点）
         when (cell.id) {
             "vacuum" -> {
                 val idx = pages.indexOfFirst { it.code == 8 }
@@ -1764,33 +1780,74 @@ class DialPagerView @JvmOverloads constructor(
         }
     }
 
-    /** 扇区弧带上的设备圆点：深色玻璃圆 + 单色图标，已开按类型色点亮并带柔光，离线压暗。 */
-    private fun drawHomeDot(canvas: Canvas, cell: HomeCell, x: Float, y: Float, r: Float, alpha: Float) {
+    private fun homeGlowShader(color: Int): RadialGradient {
+        homeGlowCache[color]?.let { return it }
+        val base = dm(32f)
+        val g = RadialGradient(
+            0f, 0f, base * 2.15f,
+            intArrayOf(argb(1f, color), argb(0.25f, color), 0x00000000),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        homeGlowCache[color] = g
+        return g
+    }
+
+    private fun homeHaloShader(): RadialGradient {
+        homeHaloGrad?.let { return it }
+        val base = dm(32f) * 2f
+        val col = 0xFF7DE9DB.toInt()
+        val g = RadialGradient(
+            0f, 0f, base,
+            intArrayOf(argb(1f, col), argb(0.34f, col), 0x00000000),
+            floatArrayOf(0f, 0.70f, 1f), Shader.TileMode.CLAMP
+        )
+        homeHaloGrad = g
+        homeHaloR = base
+        return g
+    }
+
+    private fun homeGlazeShader(cache: HashMap<Int, RadialGradient>, color: Int, radius: Float, alphas: FloatArray): RadialGradient {
+        cache[color]?.let { return it }
+        val stops = when (alphas.size) {
+            2 -> floatArrayOf(0f, 1f)
+            else -> floatArrayOf(0f, 0.55f, 1f)
+        }
+        val colors = IntArray(alphas.size) { i -> if (i == alphas.size - 1) 0x00000000 else argb(alphas[i], color) }
+        val g = RadialGradient(0f, 0f, radius, colors, stops, Shader.TileMode.CLAMP)
+        cache[color] = g
+        return g
+    }
+
+    private fun homeBeamShader(color: Int): LinearGradient {
+        homeBeamCache[color]?.let { return it }
+        val hcy = homeHcy()
+        val topY = hcy - homeRIn() - dm(8f)
+        val botY = hcy - dm(75f)
+        val g = LinearGradient(
+            0f, topY, 0f, botY,
+            intArrayOf(argb(0.17f, color), 0x00000000), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+        )
+        homeBeamCache[color] = g
+        return g
+    }
+
+    /** 圆环上的设备圆点：深色玻璃球 + 单色图标；已开点亮带柔光，选中放大加发光环/涟漪/玻璃高光。 */
+    private fun drawHomeDot(canvas: Canvas, cell: HomeCell, x: Float, y: Float, r: Float, alpha: Float, picked: Boolean, now: Long) {
         val on = cell.online && cell.active
         val white = 0xFFFFFFFF.toInt()
         val color = cell.color
+        val glowCol = if (on) color else 0xFF7DE9DB.toInt()
         fill.style = Paint.Style.FILL
         stroke.style = Paint.Style.STROKE
         stroke.shader = null
+        fill.shader = null
+
         if (on) {
-            // 柔光渐变按颜色缓存，避免每帧给每个已开设备新建 RadialGradient（滑动时容易掉帧）
+            // 已开设备类型色柔光（缓存渐变，按圆点半径缩放）
             val base = dm(32f)
-            if (homeGlowR != base) {
-                homeGlowR = base
-                homeGlowCache.clear()
-            }
-            var glow = homeGlowCache[color]
-            if (glow == null) {
-                glow = RadialGradient(
-                    0f, 0f, base * 2.15f,
-                    intArrayOf(argb(1f, color), argb(0.25f, color), 0x00000000),
-                    floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
-                )
-                homeGlowCache[color] = glow
-            }
+            fill.shader = homeGlowShader(color)
+            fill.alpha = ((0.28f + if (picked) 0.10f else 0f) * alpha * 255f).toInt().coerceIn(0, 255)
             val s = r / base
-            fill.shader = glow
-            fill.alpha = (alpha * 0.24f * 255f).toInt().coerceIn(0, 255)
             canvas.save()
             canvas.translate(x, y)
             canvas.scale(s, s)
@@ -1798,29 +1855,68 @@ class DialPagerView @JvmOverloads constructor(
             canvas.restore()
             fill.alpha = 255
             fill.shader = null
-            fill.color = argb(0.22f * alpha, color)
+        }
+        if (picked) {
+            // 选中：两圈扩散涟漪 + 柔光晕 + 发光主环
+            val phase = (now % 2200L) / 2200f
+            for (k in 0 until 2) {
+                val pt = (phase + k * 0.5f) % 1f
+                stroke.strokeWidth = dm(2.6f * (1f - pt) + 0.6f)
+                stroke.color = argb(0.45f * (1f - pt) * alpha, 0xFF7DE9DB.toInt())
+                canvas.drawCircle(x, y, r + dm(9f) + pt * dm(26f), stroke)
+            }
+            // 柔光晕
+            fill.shader = homeHaloShader()
+            val haloR = r + dm(16f)
+            val hs = haloR / homeHaloR
+            fill.alpha = (0.55f * alpha * 255f).toInt().coerceIn(0, 255)
+            canvas.save()
+            canvas.translate(x, y)
+            canvas.scale(hs, hs)
+            canvas.drawCircle(0f, 0f, homeHaloR, fill)
+            canvas.restore()
+            fill.alpha = 255
+            fill.shader = null
+            // 主发光环：宽而淡的外层 + 亮环
+            stroke.color = argb(0.20f * alpha, glowCol)
+            stroke.strokeWidth = dm(7f)
+            canvas.drawCircle(x, y, r + dm(8f), stroke)
+            stroke.color = argb(0.95f * alpha, glowCol)
+            stroke.strokeWidth = dm(3.4f)
+            canvas.drawCircle(x, y, r + dm(8f), stroke)
+        }
+
+        // 玻璃球体
+        if (on) {
+            fill.color = argb((0.30f + if (picked) 0.10f else 0f) * alpha, color)
             canvas.drawCircle(x, y, r, fill)
-            stroke.strokeWidth = dm(1.8f)
-            stroke.color = argb(0.86f * alpha, color)
+            stroke.strokeWidth = dm(if (picked) 2.8f else 2.2f)
+            stroke.color = argb((if (picked) 1f else 0.85f) * alpha, color)
         } else if (cell.online) {
-            fill.shader = null
-            fill.color = argb(0.075f * alpha, white)
+            fill.color = argb((if (picked) 0.16f else 0.075f) * alpha, white)
             canvas.drawCircle(x, y, r, fill)
-            stroke.strokeWidth = dm(1.5f)
-            stroke.color = argb(0.20f * alpha, white)
+            stroke.strokeWidth = dm(if (picked) 2.4f else 1.5f)
+            stroke.color = argb((if (picked) 0.78f else 0.20f) * alpha, white)
         } else {
-            fill.shader = null
-            fill.color = argb(0.035f * alpha, white)
+            fill.color = argb((if (picked) 0.09f else 0.035f) * alpha, white)
             canvas.drawCircle(x, y, r, fill)
-            stroke.strokeWidth = dm(1.4f)
-            stroke.color = argb(0.085f * alpha, white)
+            stroke.strokeWidth = dm(if (picked) 2.2f else 1.4f)
+            stroke.color = argb((if (picked) 0.46f else 0.085f) * alpha, white)
         }
         canvas.drawCircle(x, y, r, stroke)
 
+        // 玻璃高光：左上角一道细亮弧，选中时更明显
+        val gr = r - dm(3.5f)
+        homeRect.set(x - gr, y - gr, x + gr, y + gr)
+        stroke.strokeWidth = dm(if (picked) 2.4f else 1.2f)
+        stroke.color = argb((if (picked) 0.42f else 0.14f) * alpha, white)
+        canvas.drawArc(homeRect, -158f, 54f, false, stroke)
+
         val glyphColor = when {
-            on -> if (cell.iconRes == R.drawable.ic_light) argb(alpha, 0xFFFFE08A.toInt()) else argb(alpha, color)
-            cell.online -> argb(0.88f * alpha, C.LABEL)
-            else -> argb(0.55f * alpha, 0xFF8896A6.toInt())
+            on -> if (cell.iconRes == R.drawable.ic_light) argb(alpha, 0xFFFFE08A.toInt())
+                  else argb(alpha, if (picked) blendWhite(color, 0.45f) else color)
+            cell.online -> argb((if (picked) 1f else 0.88f) * alpha, if (picked) white else C.LABEL)
+            else -> argb((if (picked) 0.95f else 0.55f) * alpha, if (picked) 0xFFD0DCE8.toInt() else 0xFF8896A6.toInt())
         }
         drawHomeGlyph(canvas, cell, x, y, r * 1.12f, glyphColor)
     }
@@ -1916,7 +2012,6 @@ class DialPagerView @JvmOverloads constructor(
         collect: Boolean,
         out: MutableList<Hit>
     ) {
-        // 设备清单 + 房间分组走缓存：滑动/滚动动画每帧直接复用，不再每帧重算 16 台设备的名称列表
         val model = homeModel(states, b)
         val cells = model.cells
         if (cells.isEmpty()) {
@@ -1926,270 +2021,271 @@ class DialPagerView @JvmOverloads constructor(
             setText(dm(16f), C.TEXT2, 0.04f)
             drawCentered(canvas, "在网页添加房间页后自动汇总", cx, cy + dm(18f), dm(250f))
             drawHomeLibrary(canvas, 96f, collect, out)
+            if (collect) out.add(Hit("homeCenter", cx, cy, dm(146f), dm(146f)) { onHomeCenterTap() })
             return
         }
+        if (homeCacheU != u) {
+            homeCacheU = u
+            homeGlowCache.clear()
+            homeCenterGlowCache.clear()
+            homeIconGlowCache.clear()
+            homeBeamCache.clear()
+            homeHaloGrad = null
+        }
+        if (homePickIdx != null && homePickIdx!! !in cells.indices) homePickIdx = null
 
-        val groupMap = model.groups
-        val groupOrder = groupMap.keys.toList()
-        if (homeSector != null && groupMap[homeSector] == null) homeSector = null
-        homePick?.let { pk ->
-            val gc = groupMap[pk.sector]
-            if (gc == null || pk.index !in gc.indices) homePick = null
+        val n = cells.size
+        val step = 360f / n
+        val hcy = homeHcy()
+        val rMid = homeRMid()
+        val bandW = homeBandW()
+        val rIn = homeRIn()
+        val rOut = homeROut()
+        val now = SystemClock.uptimeMillis()
+        val pick = homePickIdx
+        val speed = when {
+            homeDrag?.moved == true -> (abs(homeDrag!!.vel) / 0.9f).coerceIn(0f, 1f)
+            homeSpin != null -> 0.62f
+            else -> 0f
         }
 
-        val n = groupOrder.size
-        val span = if (n == 1) 360f else 360f / n
-        val hcy = cy + dm(10f)
-        val rMid = dm(253f)
-        val bandW = dm(86f)
-        val rOut = rMid + bandW / 2f
-        val rIn = rMid - bandW / 2f
-        val baseDotR = dm(32f)
-
-        val stable = page == 0 && offset == pageIndex.toFloat() && animator == null
-        val introTotal = cells.size * 24L + 320L
-        val appear: Long
-        if (!stable || homeIntroDone) {
-            appear = HOME_INTRO_DONE
-        } else {
-            val now = SystemClock.uptimeMillis()
-            if (homeIntroStart == 0L) homeIntroStart = now
-            appear = (now - homeIntroStart).coerceAtLeast(0L)
-            if (appear >= introTotal) homeIntroDone = true
-        }
-        val bandAlpha = (appear / 220f).coerceIn(0f, 1f)
-        fun ease(t: Float): Float = 1f - (1f - t) * (1f - t)
-
-        val sectors = ArrayList<HomeSector>()
-        for ((idx, name) in groupOrder.withIndex()) {
-            val gc = groupMap[name]!!
-            val center = -90f + idx * span
-            val k = gc.size
-            // 设备超过一屏时按弧长收小圆点，避免相邻圆点重叠
-            var dr = baseDotR
-            if (n > 1 && k > 1) {
-                val step = (span - HOME_MARGIN * 2f).coerceAtLeast(4f) / (HOME_K - 1)
-                val chord = 2f * rMid * sin(Math.toRadians(step / 2.0)).toFloat()
-                dr = min(baseDotR, chord / 2f - dm(3f)).coerceAtLeast(dm(14f))
-            }
-            sectors.add(HomeSector(name, gc, center, span, dr))
-        }
-        homeGeom = HomeGeom(sectors, hcy, rMid, rIn, rOut)
-
-        // 1) 完整圆环底带：各扇区无缝拼成一个整圆（每段两侧多画 0.5° 防抗锯齿细缝）
-        val bandOval = RectF(cx - rMid, hcy - rMid, cx + rMid, hcy + rMid)
-        val outOval = RectF(cx - rOut, hcy - rOut, cx + rOut, hcy + rOut)
-        val inOval = RectF(cx - rIn, hcy - rIn, cx + rIn, hcy + rIn)
-        fill.shader = null
+        // 1) 完整圆环：无分隔线，深色玻璃底带 + 顶部受光 + 内外细边
         fill.style = Paint.Style.FILL
-        stroke.shader = null
+        fill.shader = null
         stroke.style = Paint.Style.STROKE
+        stroke.shader = null
         stroke.strokeCap = Paint.Cap.BUTT
-        for (sec in sectors) {
-            val selected = sec.name == homeSector
-            val start = sec.centerAngle - sec.span / 2f - 0.5f
-            val baseA = when {
-                selected -> 0.115f
-                homeSector != null -> 0.028f
-                else -> 0.05f
-            } * bandAlpha
-            stroke.strokeWidth = bandW
-            stroke.color = argb(baseA, 0xFFFFFFFF.toInt())
-            canvas.drawArc(bandOval, start, sec.span + 1f, false, stroke)
+        stroke.strokeWidth = bandW
+        stroke.color = 0x0DFFFFFF
+        canvas.drawCircle(cx, hcy, rMid, stroke)
+        // 顶部受光（转速越快越亮）
+        homeRect.set(cx - rMid, hcy - rMid, cx + rMid, hcy + rMid)
+        stroke.shader = LinearGradient(
+            0f, hcy - rOut, 0f, hcy - rMid + dm(12f),
+            argb(0.09f + 0.13f * speed, 0xFFFFFFFF.toInt()), 0x00000000, Shader.TileMode.CLAMP
+        )
+        canvas.drawArc(homeRect, -138f, 96f, false, stroke)
+        stroke.shader = null
+        stroke.strokeWidth = dm(1.6f)
+        stroke.color = argb(0.12f, 0xFFFFFFFF.toInt())
+        canvas.drawCircle(cx, hcy, rOut, stroke)
+        stroke.strokeWidth = dm(1.3f)
+        stroke.color = argb(0.08f, 0xFFFFFFFF.toInt())
+        canvas.drawCircle(cx, hcy, rIn, stroke)
+
+        // 随环转动的细刻度：静止很淡，转动时亮起
+        val tickA = 0.06f + 0.50f * speed
+        stroke.strokeWidth = dm(1.8f)
+        stroke.color = argb(tickA, 0xFFBEE4F0.toInt())
+        for (i in 0 until n) {
+            val a = Math.toRadians((-90f + (i + 0.5f) * step + homeRot).toDouble())
+            val c = cos(a).toFloat()
+            val s = sin(a).toFloat()
+            canvas.drawLine(
+                cx + (rOut - dm(15f)) * c, hcy + (rOut - dm(15f)) * s,
+                cx + (rOut - dm(4f)) * c, hcy + (rOut - dm(4f)) * s, stroke
+            )
         }
-        // 内外细描边（选中扇区用浅青）；再画扇区之间的细分隔线
-        for (sec in sectors) {
-            val selected = sec.name == homeSector
-            val dim = homeSector != null && !selected
-            val start = sec.centerAngle - sec.span / 2f
-            stroke.strokeWidth = dm(1.5f)
-            stroke.color = argb((if (selected) 0.55f else if (dim) 0.06f else 0.11f) * bandAlpha,
-                if (selected) C.ACCENT2 else 0xFFFFFFFF.toInt())
-            canvas.drawArc(outOval, start, sec.span, false, stroke)
-            stroke.strokeWidth = dm(1.2f)
-            stroke.color = argb((if (selected) 0.30f else if (dim) 0.04f else 0.075f) * bandAlpha, 0xFFFFFFFF.toInt())
-            canvas.drawArc(inOval, start, sec.span, false, stroke)
-        }
-        if (n > 1) {
-            for (sec in sectors) {
-                val selected = sec.name == homeSector
-                val a = Math.toRadians((sec.centerAngle + sec.span / 2f).toDouble())
-                val ca = cos(a).toFloat()
-                val sa = sin(a).toFloat()
-                stroke.strokeWidth = dm(1.4f)
-                stroke.color = if (selected) argb(0.38f * bandAlpha, C.ACCENT2)
-                    else argb(0.9f * bandAlpha, 0xFF060B11.toInt())
-                canvas.drawLine(cx + rIn * ca, hcy + rIn * sa, cx + rOut * ca, hcy + rOut * sa, stroke)
+        // 速度流光：转动时贴着环外缘绕行的三段浅青弧
+        if (speed > 0.03f) {
+            val sr = rOut + dm(4f)
+            homeRect.set(cx - sr, hcy - sr, cx + sr, hcy + sr)
+            stroke.strokeWidth = dm(2.8f)
+            stroke.color = argb(0.36f * speed, 0xFF7DE9DB.toInt())
+            for (k in 0 until 3) {
+                val start = homeRot * 1.5f - 90f + k * 120f
+                canvas.drawArc(homeRect, start, 10f + 30f * speed, false, stroke)
             }
         }
 
-        // 2) 弧带空白处热区（相邻圆点之间 / 两端）：点弧带选中房间
-        if (collect) {
-            for (sec in sectors) {
-                val edgeA = sec.centerAngle - sec.span / 2f + 6f
-                val edgeB = sec.centerAngle + sec.span / 2f - 6f
-                val vis = ArrayList<Float>()
-                for (i in sec.cells.indices) {
-                    val s = i - homeOff(sec)
-                    if (s >= -0.35f && s <= HOME_K - 0.65f) vis.add(homeAngle(sec, i))
-                }
-                val pts = ArrayList<Float>()
-                pts.add(edgeA)
-                if (vis.size > 1) for (i in 0 until vis.size - 1) pts.add((vis[i] + vis[i + 1]) / 2f)
-                pts.add(edgeB)
-                for (ga in pts) {
-                    val a = Math.toRadians(ga.toDouble())
-                    val px = cx + rMid * cos(a).toFloat()
-                    val py = hcy + rMid * sin(a).toFloat()
-                    out.add(Hit("hs:${sec.name}", px, py, dm(30f), dm(30f)) { selectHomeSector(sec.name) })
+        // 顶部焦点弧（外柔光 + 亮弧 + 内侧细弧）+ 指向圆心的小三角
+        val glow = 0.78f + 0.22f * speed
+        val focusR = rIn - dm(10f)
+        stroke.strokeCap = Paint.Cap.ROUND
+        homeRect.set(cx - focusR, hcy - focusR, cx + focusR, hcy + focusR)
+        stroke.strokeWidth = dm(11f)
+        stroke.color = argb(0.14f * glow, C.ACCENT2)
+        canvas.drawArc(homeRect, -98f, 16f, false, stroke)
+        stroke.strokeWidth = dm(4.4f)
+        stroke.color = argb(0.95f * glow, C.ACCENT2)
+        canvas.drawArc(homeRect, -98f, 16f, false, stroke)
+        stroke.strokeWidth = dm(1.8f)
+        stroke.color = argb(0.30f, C.ACCENT2)
+        val innerR = rIn - dm(3f)
+        homeRect.set(cx - innerR, hcy - innerR, cx + innerR, hcy + innerR)
+        canvas.drawArc(homeRect, -99f, 18f, false, stroke)
+        stroke.strokeCap = Paint.Cap.BUTT
+        path.reset()
+        val tipY = hcy - rIn + dm(20f)
+        val baseY = hcy - rIn + dm(6f)
+        path.moveTo(cx, tipY)
+        path.lineTo(cx - dm(7f), baseY)
+        path.lineTo(cx + dm(7f), baseY)
+        path.close()
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = argb(glow, C.ACCENT2)
+        canvas.drawPath(path, fill)
+
+        // 2) 设备圆点：远小近大 + 离焦点越远越暗；选中项最后画、盖在最上层
+        val chord = 2f * rMid * sin(Math.toRadians(step / 2.0)).toFloat()
+        val baseDotR = min(dm(32f), (chord / 2f - dm(3f)).coerceAtLeast(dm(14f)))
+        for (pass in 0..1) {
+            for (i in 0 until n) {
+                val isPick = pick == i
+                if ((pass == 1) != isPick) continue
+                val cell = cells[i]
+                val angle = homeDotAngle(i, n)
+                val da = abs(angDiff(angle, -90f))
+                val k = cos(Math.toRadians((min(da, 180f) / 2f).toDouble())).toFloat()
+                val depth = 0.80f + 0.28f * k
+                val dimA = 0.44f + 0.30f * k
+                val pressed = pressedKey == cell.key
+                val pop = if (isPick) 1.22f + 0.025f * sin(now / 480.0).toFloat() else 0.94f
+                val r = baseDotR * depth * pop * (if (pressed) 0.92f else 1f)
+                val a = Math.toRadians(angle.toDouble())
+                val px = cx + rMid * cos(a).toFloat()
+                val py = hcy + rMid * sin(a).toFloat()
+                drawHomeDot(canvas, cell, px, py, r, if (isPick) 1f else dimA, isPick, now)
+                if (collect) {
+                    out.add(Hit(cell.key, px, py, baseDotR * 1.16f, baseDotR * 1.16f) { focusHomeCell(i) })
                 }
             }
         }
 
-        // 3) 设备圆点：进入首页时逐颗弹出（缩放 + 淡入）；选中设备放大、加光环并画在最上层
-        var dotBase = 0
-        val picked = homePick
-        for (sec in sectors) {
-            val selected = sec.name == homeSector
-            val dimmed = (homeSector != null && !selected) || (picked != null && picked.sector != sec.name)
-            val scrollable = sec.cells.size > HOME_K
-            for (pass in 0..1) {
-                for (ci in sec.cells.indices) {
-                    val isPick = picked != null && picked.sector == sec.name && picked.index == ci
-                    if ((pass == 1) != isPick) continue
-                    val cell = sec.cells[ci]
-                    val s = ci - homeOff(sec)
-                    var visA = 1f
-                    if (scrollable) {
-                        if (s < -0.1f) visA = (s + 0.5f) / 0.4f
-                        else if (s > HOME_K - 1 + 0.1f) visA = (HOME_K - 1 + 0.5f - s) / 0.4f
-                        visA = visA.coerceIn(0f, 1f)
-                    }
-                    if (visA <= 0.01f) continue
-                    val a = Math.toRadians(homeAngle(sec, ci).toDouble())
-                    val px = cx + rMid * cos(a).toFloat()
-                    val py = hcy + rMid * sin(a).toFloat()
-                    val t = ((appear - (dotBase + ci) * 24L) / 280f).coerceIn(0f, 1f)
-                    val e = ease(t)
-                    val alpha = e * visA * (if (dimmed) 0.42f else 1f)
-                    if (alpha <= 0.01f) continue
-                    val press = pressedKey == cell.key
-                    val sc = (0.72f + 0.28f * e) * (if (isPick) 1.1f else 1f) * (if (press) 0.9f else 1f)
-                    val r = sec.dotRadius * sc
-                    if (isPick) {
-                        val on = cell.online && cell.active
-                        stroke.shader = null
-                        stroke.style = Paint.Style.STROKE
-                        stroke.strokeWidth = dm(2f)
-                        stroke.color = if (on) argb(0.55f * alpha, cell.color) else argb(0.32f * alpha, 0xFFFFFFFF.toInt())
-                        canvas.drawCircle(px, py, r + dm(7f), stroke)
-                    }
-                    drawHomeDot(canvas, cell, px, py, r, alpha)
-                    if (collect && t > 0.45f && visA > 0.5f) {
-                        out.add(Hit(cell.key, px, py, sec.dotRadius * 1.08f, sec.dotRadius * 1.08f) {
-                            pickHomeCell(sec.name, ci)
-                        })
-                    }
-                }
-            }
-            // 弧带两端小箭头：提示这一侧还有没露出来的设备
-            if (scrollable) {
-                val off = homeOff(sec)
-                val minO = homeMinOff(sec.cells.size)
-                val maxO = homeMaxOff(sec.cells.size)
-                val arrowA = if (dimmed) 0.5f else 1f
-                if (off > minO + 0.04f) drawHomeArrow(canvas, sec.centerAngle - homeUsable(sec) / 2f - 8f, -1, arrowA)
-                if (off < maxO - 0.04f) drawHomeArrow(canvas, sec.centerAngle + homeUsable(sec) / 2f + 8f, 1, arrowA)
-            }
-            dotBase += sec.cells.size
-        }
+        // 3) 中心：选中设备显示详情（光晕 + 聚光 + 图标 + 粗体名字 + 状态胶囊）；否则显示在线数
+        if (pick != null) {
+            val cell = cells[pick]
+            val on = cell.online && cell.active
+            val glowCol = if (on) cell.color else 0xFF7DE9DB.toInt()
+            val pulse = 0.78f + 0.22f * sin(now / 480.0).toFloat()
 
-        // 4) 中心：选中设备显示详情；否则显示全屋在线数 / 选中房间的在线数
-        if (picked != null) {
-            val cell = sectors.firstOrNull { it.name == picked.sector }?.cells?.getOrNull(picked.index)
-            if (cell != null) {
-                val on = cell.online && cell.active
-                val glyphCol = when {
-                    on -> if (cell.iconRes == R.drawable.ic_light) 0xFFFFE08A.toInt() else cell.color
-                    cell.online -> 0xFFE6EEF6.toInt()
-                    else -> 0xFF7C8A9A.toInt()
-                }
-                drawHomeGlyph(canvas, cell, cx, hcy - dm(93f), dm(64f), argb(bandAlpha, glyphCol))
-                val len = cell.name.length
-                val fs = when {
-                    len <= 3 -> 52f
-                    len == 4 -> 46f
-                    len <= 6 -> 38f
-                    else -> 31f
-                }
-                setText(dm(fs), argb(bandAlpha, 0xFFEEF4FA.toInt()), 0.02f, 1)
-                val fm = textPaint.fontMetrics
-                drawCentered(canvas, cell.name, cx, hcy - dm(9f) - (fm.ascent + fm.descent) / 2f, dm(310f))
-                setText(dm(27f), argb(bandAlpha, when {
-                    on -> cell.color
-                    cell.online -> 0xFF9FB1C4.toInt()
-                    else -> 0xFF7C8A9A.toInt()
-                }), 0.04f)
-                val fm2 = textPaint.fontMetrics
-                drawCentered(canvas, when {
-                    on -> "已打开"
-                    cell.online -> "已关闭"
-                    else -> "离线"
-                }, cx, hcy + dm(45f) - (fm2.ascent + fm2.descent) / 2f, dm(260f))
+            // 中心类型色染色（缓慢呼吸）
+            fill.style = Paint.Style.FILL
+            fill.shader = homeGlazeShader(homeCenterGlowCache, glowCol, dm(240f), floatArrayOf(1f, 0.25f, 0f))
+            fill.alpha = ((if (on) 0.20f else 0.12f) * pulse * 255f).toInt().coerceIn(0, 255)
+            canvas.save()
+            canvas.translate(cx, hcy - dm(56f))
+            canvas.drawCircle(0f, 0f, dm(240f), fill)
+            canvas.restore()
+            fill.alpha = 255
+            fill.shader = null
+
+            // 顶部选中圆点向中心图标打下的一束柔光
+            val bTop = hcy - rIn - dm(8f)
+            val bBot = hcy - dm(75f)
+            path.reset()
+            path.moveTo(cx - dm(96f), bTop)
+            path.lineTo(cx + dm(96f), bTop)
+            path.lineTo(cx + dm(42f), bBot)
+            path.lineTo(cx - dm(42f), bBot)
+            path.close()
+            fill.shader = homeBeamShader(glowCol)
+            fill.alpha = (pulse * 255f).toInt().coerceIn(0, 255)
+            canvas.drawPath(path, fill)
+            fill.alpha = 255
+            fill.shader = null
+
+            // 图标 + 光晕
+            val iconY = hcy - dm(110f)
+            fill.shader = homeGlazeShader(homeIconGlowCache, glowCol, dm(96f), floatArrayOf(1f, 0.35f, 0f))
+            fill.alpha = (pulse * 0.55f * 255f).toInt().coerceIn(0, 255)
+            canvas.save()
+            canvas.translate(cx, iconY)
+            canvas.drawCircle(0f, 0f, dm(96f), fill)
+            canvas.restore()
+            fill.alpha = 255
+            fill.shader = null
+            val glyphCol = when {
+                on -> if (cell.iconRes == R.drawable.ic_light) 0xFFFFE08A.toInt() else blendWhite(cell.color, 0.35f)
+                cell.online -> 0xFFE6EEF6.toInt()
+                else -> 0xFF7C8A9A.toInt()
             }
+            drawHomeGlyph(canvas, cell, cx, iconY, dm(68f), glyphCol)
+
+            // 设备名：纯白加粗
+            val len = cell.name.length
+            val fs = when {
+                len <= 3 -> 54f
+                len == 4 -> 48f
+                len <= 6 -> 40f
+                else -> 32f
+            }
+            setText(dm(fs), 0xFFFFFFFF.toInt(), 0.02f, 2)
+            val fm = textPaint.fontMetrics
+            drawCentered(canvas, cell.name, cx, hcy - dm(18f) - (fm.ascent + fm.descent) / 2f, dm(310f))
+
+            // 状态胶囊：已开用类型色（带柔光边），已关灰，离线更暗
+            val stText = when {
+                on -> "已打开"
+                cell.online -> "已关闭"
+                else -> "离线"
+            }
+            val stCol = when {
+                on -> cell.color
+                cell.online -> 0xFF9FB1C4.toInt()
+                else -> 0xFF7C8A9A.toInt()
+            }
+            setText(dm(24f), stCol, 0.03f, 1)
+            val tw = textPaint.measureText(stText)
+            val cw = tw + dm(46f)
+            val ch = dm(40f)
+            val cyC = hcy + dm(34f)
+            homeRect.set(cx - cw / 2f, cyC - ch / 2f, cx + cw / 2f, cyC + ch / 2f)
+            fill.style = Paint.Style.FILL
+            fill.shader = null
+            fill.color = if (on) argb(0.16f, cell.color) else 0x0DFFFFFF
+            canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, fill)
+            stroke.style = Paint.Style.STROKE
+            stroke.shader = null
+            if (on) {
+                stroke.strokeWidth = dm(5f)
+                stroke.color = argb(0.14f * pulse, cell.color)
+                canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
+            }
+            stroke.strokeWidth = dm(1.4f)
+            stroke.color = if (on) argb(0.62f, cell.color) else 0x1FFFFFFF
+            canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
+            fill.color = stCol
+            canvas.drawCircle(homeRect.left + dm(20f), cyC, dm(4.2f), fill)
+            textPaint.textAlign = Paint.Align.LEFT
+            val stFm = textPaint.fontMetrics
+            canvas.drawText(stText, homeRect.left + dm(32f), cyC - (stFm.ascent + stFm.descent) / 2f, textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+
+            setText(dm(18.5f), 0xFF8296AC.toInt(), 0.03f)
+            drawCentered(canvas, "点中间 · 打开控制", cx, hcy + dm(90f), dm(280f))
         } else {
-            val selName = homeSector
-            val selCells = selName?.let { groupMap[it] }
-            val big: String
-            val sub: String
-            if (selName != null && selCells != null) {
-                big = "${selCells.count { it.online }}/${selCells.size}"
-                sub = "$selName · 在线"
-            } else {
-                big = cells.count { it.online }.toString()
-                sub = "在线 · 共 ${cells.size} 台"
-            }
+            val online = cells.count { it.online }
+            val big = online.toString()
             val bigSize = when (big.length) {
                 1, 2 -> dm(132f)
                 3 -> dm(100f)
                 else -> dm(74f)
             }
-            setText(bigSize, argb(bandAlpha, C.TEXT), 0.01f, 3)
+            setText(bigSize, C.TEXT, 0.01f, 3)
             val fm = textPaint.fontMetrics
             drawCentered(canvas, big, cx, hcy - dm(26f) - (fm.ascent + fm.descent) / 2f, dm(320f))
-            setText(dm(27f), argb(bandAlpha, 0xFF9FB1C4.toInt()), 0.08f, 0)
+            setText(dm(28f), 0xFF9FB1C4.toInt(), 0.08f)
             val fm2 = textPaint.fontMetrics
-            drawCentered(canvas, sub, cx, hcy + dm(80f) - (fm2.ascent + fm2.descent) / 2f, dm(320f))
+            drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(80f) - (fm2.ascent + fm2.descent) / 2f, dm(320f))
+            setText(dm(19f), 0xFF6F7D8C.toInt(), 0.04f)
+            drawCentered(canvas, "转一下圆环选设备", cx, hcy + dm(126f), dm(280f))
         }
 
-        // 5) 中心热区：有选中设备 → 打开控制；选中房间 → 回全屋；否则进设备库
+        // 4) 热区：中心（打开控制 / 设备库）、环外空白（取消选中）
         if (collect) {
-            out.add(Hit("homeCenter", cx, hcy, dm(146f), dm(146f)) { onHomeCenterTap() })
+            out.add(Hit("homeCenter", cx, hcy, dm(140f), dm(140f)) { onHomeCenterTap() })
+            out.add(Hit("homeBg", cx, cy, dm(400f), dm(400f)) { dismissHomePick() })
         }
 
+        // 选中态的呼吸/涟漪节拍（仅当前页对齐全屋且选中时运行）
+        handler.removeCallbacks(homePulse)
+        if (pick != null && page == 0 && pageIndex == 0 && offset == pageIndex.toFloat() &&
+            animator == null && !standby) {
+            handler.postDelayed(homePulse, 60L)
+        }
         stroke.strokeCap = Paint.Cap.ROUND
-        if (stable && !homeIntroDone) postInvalidateOnAnimation()
-    }
-
-    /** 弧带两端的小三角箭头：提示该方向还有没露出来的设备 */
-    private fun drawHomeArrow(canvas: Canvas, angleDeg: Float, dir: Int, alpha: Float) {
-        val g = homeGeom ?: return
-        val a = Math.toRadians(angleDeg.toDouble())
-        val px = cx + g.rMid * cos(a).toFloat()
-        val py = g.hcy + g.rMid * sin(a).toFloat()
-        canvas.save()
-        canvas.translate(px, py)
-        canvas.rotate(angleDeg + 90f + if (dir < 0) 180f else 0f)
-        path.reset()
-        path.moveTo(dm(6f), 0f)
-        path.lineTo(-dm(4f), -dm(6f))
-        path.lineTo(-dm(4f), dm(6f))
-        path.close()
-        fill.shader = null
-        fill.style = Paint.Style.FILL
-        fill.color = argb(0.42f * alpha, 0xFFFFFFFF.toInt())
-        canvas.drawPath(path, fill)
-        canvas.restore()
     }
 
     private fun drawLights(
