@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Orbit 全屋扇区盘 · 图标版原型</title>
+<style>
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: #04070b; color: #e8f0f8;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 16px; box-sizing: border-box; min-height: 100%;
+  }
+  canvas { display: block; width: min(86vmin, 720px); height: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .hint { max-width: 660px; font-size: 13px; line-height: 1.8; color: #8fa3b7; text-align: center; }
+  .hint b { color: #d9e6f2; font-weight: 500; }
+  .hint span { display: inline-block; padding: 1px 8px; margin: 0 2px; border: 1px solid rgba(255,255,255,.14); border-radius: 9px; color: #cfe0ee; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="dial"></canvas>
+<div class="hint">
+  <b>圆点是设备图标</b>（灯 / 空调 / 窗帘 / 吹风 / 扫地机 / 打印机…）。<b>选中哪个图标，中间就显示哪台的详情</b>，点中间打开控制。<br>
+  <b>在弧带里沿圆弧滑动</b>可以滚动：客厅有 6 台，一屏 5 个，滑一下看到第 6 台。<br>
+  <span>点图标</span>选中看详情　<span>滑弧带</span>滚动换选中　<span>点弧带空白</span>选中房间　<span>点中间</span>开控制 / 设备库 / 回全屋
+</div>
+<script>
+(() => {
+  const cvs = document.getElementById('dial');
+  const ctx = cvs.getContext('2d');
+  const SIZE = 800;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = SIZE * dpr;
+  cvs.height = SIZE * dpr;
+  ctx.scale(dpr, dpr);
+
+  const CX = 400, CY = 400, HCY = 411;
+  const R_MID = 281, BAND_W = 96;
+  const R_IN = R_MID - BAND_W / 2, R_OUT = R_MID + BAND_W / 2;
+  const SPAN = 90, MARGIN = 12, K = 5;
+  const USABLE = SPAN - MARGIN * 2;
+  const STEP = USABLE / (K - 1);
+  const DOT_R = 33;
+  const FONT = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  const SECTORS = [
+    { name: '客厅', center: -90, items: [
+      { full: '客厅空调', icon: 'ac',      color: '#4FC3F7', online: true,  active: false },
+      { full: '鱼缸',     icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+      { full: '电脑',     icon: 'power',   color: '#3ED6C4', online: true,  active: false },
+      { full: '客厅大灯', icon: 'light',   color: '#FFB454', online: false, active: false, light: true },
+      { full: '客厅筒灯', icon: 'light',   color: '#FFB454', online: false, active: false, light: true },
+      { full: '电视',     icon: 'power',   color: '#3ED6C4', online: false, active: false },
+    ]},
+    { name: '卧室', center: 0, items: [
+      { full: '卧室空调', icon: 'ac',      color: '#4FC3F7', online: true, active: false },
+      { full: '吸顶灯',   icon: 'light',   color: '#FFB454', online: true, active: false, light: true },
+      { full: '窗帘',     icon: 'curtain', color: '#A78BFA', online: true, active: true },
+      { full: '水暖毯',   icon: 'power',   color: '#3ED6C4', online: true, active: false },
+    ]},
+    { name: '卫生间', center: 90, items: [
+      { full: '浴霸灯',   icon: 'light', color: '#FFB454', online: true, active: true, light: true },
+      { full: '浴霸加热', icon: 'power', color: '#3ED6C4', online: true, active: false },
+      { full: '吹风',     icon: 'fan',   color: '#5AD8E6', online: true, active: false },
+      { full: '换气',     icon: 'fan',   color: '#5AD8E6', online: true, active: false },
+    ]},
+    { name: '其他', center: 180, items: [
+      { full: '扫地机 P10 Pro', icon: 'vac',     color: '#5FD68B', online: true, active: true },
+      { full: '打印机',         icon: 'printer', color: '#7C9CFF', online: true, active: false },
+    ]},
+  ];
+
+  for (const s of SECTORS) {
+    const m = s.items.length;
+    if (m > K) { s.min = 0; s.max = m - K; }
+    else { const c = (m - K) / 2; s.min = c; s.max = c; }
+    s.offset = s.min;
+    s.vel = 0;
+  }
+
+  let pick = null;      // { sec, idx } 选中的设备
+  let selected = null;  // 选中的房间
+  let press = null;
+  let drag = null;
+  let anims = [];
+  let toast = { text: '', until: 0 };
+
+  const rad = d => d * Math.PI / 180;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  function angDiff(a, b) {
+    let d = (a - b) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
+  function hexRgb(h) {
+    h = h.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function rgba(h, a) {
+    const [r, g, b] = hexRgb(h);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  function mix(a, b, t) {
+    const A = hexRgb(a), B = hexRgb(b);
+    const c = A.map((v, i) => Math.round(v + (B[i] - v) * t));
+    return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+  function nearestIdx(sec) {
+    const m = sec.items.length;
+    return clamp(Math.round(sec.offset + (K - 1) / 2), 0, m - 1);
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawIcon(kind, x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    const s = size / 2;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (kind === 'light') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.18, s * 0.48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.3, s * 0.55);
+      ctx.lineTo(s * 0.3, s * 0.55);
+      ctx.moveTo(-s * 0.18, s * 0.82);
+      ctx.lineTo(s * 0.18, s * 0.82);
+      ctx.stroke();
+    } else if (kind === 'ac') {
+      ctx.lineWidth = s * 0.16;
+      for (let k = 0; k < 3; k++) {
+        ctx.save();
+        ctx.rotate(k * Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.85);
+        ctx.lineTo(0, s * 0.85);
+        ctx.stroke();
+        for (const dir of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(-s * 0.22, dir * s * 0.5);
+          ctx.lineTo(0, dir * s * 0.78);
+          ctx.lineTo(s * 0.22, dir * s * 0.5);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    } else if (kind === 'curtain') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.85, -s * 0.78);
+      ctx.lineTo(s * 0.85, -s * 0.78);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.7, -s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.08, -s * 0.15, -s * 0.42, s * 0.82);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(s * 0.7, -s * 0.6);
+      ctx.quadraticCurveTo(s * 0.08, -s * 0.15, s * 0.42, s * 0.82);
+      ctx.stroke();
+    } else if (kind === 'fan') {
+      ctx.lineWidth = s * 0.17;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.85, i * s * 0.46);
+        ctx.bezierCurveTo(-s * 0.25, i * s * 0.46 - s * 0.32, s * 0.25, i * s * 0.46 + s * 0.32, s * 0.85, i * s * 0.46);
+        ctx.stroke();
+      }
+    } else if (kind === 'vac') {
+      ctx.lineWidth = s * 0.17;
+      ctx.beginPath();
+      ctx.arc(0, s * 0.14, s * 0.64, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, s * 0.14, s * 0.17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.rect(-s * 0.26, -s * 0.86, s * 0.52, s * 0.32);
+      ctx.fill();
+    } else if (kind === 'printer') {
+      ctx.lineWidth = s * 0.16;
+      ctx.beginPath();
+      ctx.rect(-s * 0.44, -s * 0.84, s * 0.88, s * 0.46);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.rect(-s * 0.8, -s * 0.32, s * 1.6, s * 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.38, s * 0.76);
+      ctx.lineTo(s * 0.38, s * 0.76);
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = s * 0.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.55, -Math.PI / 3, Math.PI * 4 / 3);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.9);
+      ctx.lineTo(0, -s * 0.1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTopChip() {
+    const w = 172, h = 36, x = CX - w / 2, y = 34;
+    roundRect(x, y, w, h, 18);
+    ctx.fillStyle = 'rgba(255,255,255,0.055)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + 26, y + h / 2, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#4ADE80';
+    ctx.fill();
+    ctx.fillStyle = '#B9C9DA';
+    ctx.font = `500 18px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('全屋 · 已连接', x + 38, y + h / 2 + 1);
+  }
+
+  function drawBand(sec) {
+    const sel = selected === sec.name;
+    const dim = (selected !== null && !sel) || (pick !== null && pick.sec !== sec.name);
+    const a0 = rad(sec.center - SPAN / 2), a1 = rad(sec.center + SPAN / 2);
+    ctx.lineCap = 'butt';
+    // 完整圆环背景（每段两端各重叠 0.5° 消除抗锯齿细缝）
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_MID, a0 - rad(0.4), a1 + rad(0.4));
+    ctx.lineWidth = BAND_W;
+    ctx.strokeStyle = `rgba(255,255,255,${sel ? 0.115 : dim ? 0.028 : 0.05})`;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_OUT, a0, a1);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = sel ? 'rgba(125,233,219,0.55)' : `rgba(255,255,255,${dim ? 0.06 : 0.11})`;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(CX, HCY, R_IN, a0, a1);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = sel ? 'rgba(125,233,219,0.28)' : `rgba(255,255,255,${dim ? 0.04 : 0.075})`;
+    ctx.stroke();
+  }
+
+  // 扇区之间的一条细分隔线（从内沿到外沿）
+  function drawDividers() {
+    for (const sec of SECTORS) {
+      const sel = selected === sec.name;
+      const a = rad(sec.center + SPAN / 2);
+      ctx.beginPath();
+      ctx.moveTo(CX + R_IN * Math.cos(a), HCY + R_IN * Math.sin(a));
+      ctx.lineTo(CX + R_OUT * Math.cos(a), HCY + R_OUT * Math.sin(a));
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = sel ? 'rgba(125,233,219,0.38)' : 'rgba(6,11,17,0.9)';
+      ctx.stroke();
+    }
+  }
+
+  function drawDot(x, y, r, item, alpha, picked) {
+    const col = item.color;
+    const on = item.online && item.active;
+    if (picked) {
+      ctx.beginPath();
+      ctx.arc(x, y, r + 7, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = on ? rgba(col, 0.55 * alpha) : `rgba(255,255,255,${0.32 * alpha})`;
+      ctx.stroke();
+    }
+    if (on) {
+      const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r * 2.15);
+      g.addColorStop(0, rgba(col, 0.30 * alpha));
+      g.addColorStop(0.55, rgba(col, 0.09 * alpha));
+      g.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 2.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (on) {
+      ctx.fillStyle = rgba(col, 0.20 * alpha);
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = rgba(col, 0.85 * alpha);
+      ctx.stroke();
+    } else if (item.online) {
+      ctx.fillStyle = `rgba(255,255,255,${0.07 * alpha})`;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = `rgba(255,255,255,${0.20 * alpha})`;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = `rgba(255,255,255,${0.035 * alpha})`;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = `rgba(255,255,255,${0.085 * alpha})`;
+      ctx.stroke();
+    }
+    let icol;
+    if (on) icol = item.light ? rgba('#FFE08A', alpha) : rgba(mix(col, '#FFFFFF', 0.35), alpha);
+    else if (item.online) icol = `rgba(230,238,246,${0.92 * alpha})`;
+    else icol = `rgba(136,150,166,${0.55 * alpha})`;
+    drawIcon(item.icon, x, y, r * 1.12, icol);
+  }
+
+  function drawScrollHints(sec, alpha) {
+    if (sec.offset > sec.min + 0.04) drawArrow(sec.center - USABLE / 2 - 8, -1, alpha);
+    if (sec.offset < sec.max - 0.04) drawArrow(sec.center + USABLE / 2 + 8, 1, alpha);
+  }
+  function drawArrow(angleDeg, dir, alpha) {
+    const ang = rad(angleDeg);
+    const x = CX + R_MID * Math.cos(ang), y = HCY + R_MID * Math.sin(ang);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ang + Math.PI / 2 + (dir < 0 ? Math.PI : 0));
+    ctx.beginPath();
+    ctx.moveTo(6, 0);
+    ctx.lineTo(-4, -6);
+    ctx.lineTo(-4, 6);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(255,255,255,${0.42 * alpha})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCenter() {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (pick) {
+      const sec = SECTORS.find(s => s.name === pick.sec);
+      const item = sec.items[pick.idx];
+      const on = item.online && item.active;
+      const icol = on ? (item.light ? '#FFE08A' : mix(item.color, '#FFFFFF', 0.35)) : (item.online ? '#E6EEF6' : '#7C8A9A');
+      drawIcon(item.icon, CX, 314, 64, icol);
+      const n = item.full.length;
+      const fs = n <= 3 ? 52 : n === 4 ? 46 : n <= 6 ? 38 : 31;
+      ctx.fillStyle = '#EEF4FA';
+      ctx.font = `500 ${fs}px ${FONT}`;
+      ctx.fillText(item.full, CX, 398);
+      ctx.font = `400 27px ${FONT}`;
+      ctx.fillStyle = on ? item.color : item.online ? '#9FB1C4' : '#7C8A9A';
+      ctx.fillText(on ? '已打开' : item.online ? '已关闭' : '离线', CX, 452);
+      return;
+    }
+    let big, sub;
+    if (selected) {
+      const sec = SECTORS.find(s => s.name === selected);
+      const on = sec.items.reduce((n, it) => n + (it.online ? 1 : 0), 0);
+      big = `${on}/${sec.items.length}`;
+      sub = `${selected} · 在线`;
+    } else {
+      const all = SECTORS.flatMap(s => s.items);
+      const on = all.reduce((n, it) => n + (it.online ? 1 : 0), 0);
+      big = String(on);
+      sub = `在线 · 共 ${all.length} 台`;
+    }
+    ctx.fillStyle = '#EEF4FA';
+    ctx.font = `300 ${big.length <= 2 ? 140 : 104}px ${FONT}`;
+    ctx.fillText(big, CX, 378);
+    ctx.fillStyle = '#9FB1C4';
+    ctx.font = `400 28px ${FONT}`;
+    ctx.fillText(sub, CX, 486);
+  }
+
+  function drawToast(now) {
+    if (now >= toast.until) return;
+    ctx.font = `500 21px ${FONT}`;
+    const tw = ctx.measureText(toast.text).width;
+    const w = Math.min(660, tw + 56), h = 46, x = CX - w / 2, y = 596;
+    roundRect(x, y, w, h, 23);
+    ctx.fillStyle = 'rgba(16,25,37,0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125,233,219,0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = '#E8F0F8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(toast.text, CX, y + h / 2 + 1);
+  }
+
+  function frame(now) {
+    for (const a of anims) {
+      let t = (now - a.t0) / a.dur;
+      if (t > 1) t = 1;
+      const e = 1 - Math.pow(1 - t, 3);
+      a.sec.offset = a.from + (a.to - a.from) * e;
+      if (pick && pick.sec === a.sec.name) pick.idx = nearestIdx(a.sec);
+    }
+    anims = anims.filter(a => now - a.t0 < a.dur);
+
+    ctx.clearRect(0, 0, SIZE, SIZE);
+
+    const bg = ctx.createRadialGradient(CX, CY - 80, 30, CX, CY, 400);
+    bg.addColorStop(0, '#131d2b');
+    bg.addColorStop(0.62, '#0a111a');
+    bg.addColorStop(1, '#05090e');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(CX, CY, 398, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.stroke();
+
+    drawTopChip();
+
+    for (const sec of SECTORS) drawBand(sec);
+
+    for (const sec of SECTORS) {
+      const dim = (selected !== null && selected !== sec.name) || (pick !== null && pick.sec !== sec.name);
+      const m = sec.items.length;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < m; i++) {
+          const isPick = pick !== null && pick.sec === sec.name && pick.idx === i;
+          if ((pass === 1) !== isPick) continue;
+          const s = i - sec.offset;
+          let a = 1;
+          if (m > K) {
+            if (s < -0.1) a = (s + 0.5) / 0.4;
+            else if (s > K - 1 + 0.1) a = (K - 1 + 0.5 - s) / 0.4;
+            a = Math.max(0, Math.min(1, a));
+          }
+          if (a <= 0.01) continue;
+          const ang = rad(sec.center - USABLE / 2 + s * STEP);
+          const x = CX + R_MID * Math.cos(ang);
+          const y = HCY + R_MID * Math.sin(ang);
+          const item = sec.items[i];
+          const pressed = press && press.item === item;
+          const r = DOT_R * (isPick ? 1.1 : 1) * (pressed ? 0.92 : 1);
+          const fa = a * (dim ? 0.42 : isPick ? 1 : 0.82);
+          drawDot(x, y, r, item, fa, isPick);
+        }
+      }
+      if (m > K) drawScrollHints(sec, dim ? 0.5 : 1);
+    }
+
+    drawDividers();
+
+    drawCenter();
+    drawToast(now);
+
+    requestAnimationFrame(frame);
+  }
+
+  function toLocal(e) {
+    const r = cvs.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * SIZE / r.width, y: (e.clientY - r.top) * SIZE / r.height };
+  }
+  function showToast(text) {
+    toast = { text, until: performance.now() + 1800 };
+  }
+
+  cvs.addEventListener('pointerdown', e => {
+    cvs.setPointerCapture(e.pointerId);
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    press = null;
+    drag = null;
+    const dx = p.x - CX, dy = p.y - HCY, r = Math.hypot(dx, dy);
+    const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (r >= R_IN - 16 && r <= R_OUT + 16) {
+      const sec = SECTORS.find(s => Math.abs(angDiff(ang, s.center)) <= SPAN / 2 + 2);
+      if (!sec) return;
+      const m = sec.items.length;
+      let item = null, idx = -1;
+      for (let i = 0; i < m; i++) {
+        const s = i - sec.offset;
+        if (s < -0.35 || s > K - 0.65) continue;
+        const ia = rad(sec.center - USABLE / 2 + s * STEP);
+        const ix = CX + R_MID * Math.cos(ia), iy = HCY + R_MID * Math.sin(ia);
+        if (Math.hypot(p.x - ix, p.y - iy) <= DOT_R * 1.08) { item = sec.items[i]; idx = i; break; }
+      }
+      press = { sec, item, idx, x: p.x, y: p.y };
+      drag = { sec, lastAngle: ang, moved: false, total: 0, vel: 0, t: performance.now(), x0: p.x, y0: p.y };
+      anims = anims.filter(a => a.sec !== sec);
+    } else if (r < R_IN - 16) {
+      press = { center: true, x: p.x, y: p.y };
+    }
+  });
+
+  cvs.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (e.cancelable) e.preventDefault();
+    const p = toLocal(e);
+    const ang = Math.atan2(p.y - HCY, p.x - CX) * 180 / Math.PI;
+    const d = angDiff(ang, drag.lastAngle);
+    drag.lastAngle = ang;
+    if (Math.abs(d) > 30) return;
+    drag.total += d;
+    if (!drag.moved) {
+      const far = Math.hypot(p.x - drag.x0, p.y - drag.y0) > 16;
+      if (Math.abs(drag.total) < 3.5 && !far) return;
+      drag.moved = true;
+      if (press) press.item = null;
+    }
+    const now = performance.now();
+    const dt = Math.max(4, now - drag.t);
+    drag.t = now;
+    const sec = drag.sec;
+    const prev = sec.offset;
+    sec.offset = clamp(sec.offset - d / STEP, sec.min - 0.22, sec.max + 0.22);
+    const v = (sec.offset - prev) / dt;
+    sec.vel = 0.7 * sec.vel + 0.3 * v;
+    // 滑动时：弧带正中的那台成为选中
+    selected = null;
+    pick = { sec: sec.name, idx: nearestIdx(sec) };
+  });
+
+  function release() {
+    if (drag) {
+      const sec = drag.sec;
+      if (drag.moved) {
+        const target = clamp(Math.round(sec.offset + sec.vel * 170), sec.min, sec.max);
+        anims = anims.filter(a => a.sec !== sec);
+        anims.push({ sec, from: sec.offset, to: target, t0: performance.now(), dur: 340 });
+      } else if (press) {
+        if (press.item) {
+          selected = null;
+          pick = { sec: press.sec.name, idx: press.idx };
+        } else if (press.sec) {
+          pick = null;
+          selected = selected === press.sec.name ? null : press.sec.name;
+        }
+      }
+    } else if (press && press.sec) {
+      pick = null;
+      selected = selected === press.sec.name ? null : press.sec.name;
+    } else if (press && press.center) {
+      if (pick) {
+        const sec = SECTORS.find(s => s.name === pick.sec);
+        showToast(`打开「${sec.items[pick.idx].full}」控制页`);
+      } else if (selected) {
+        selected = null;
+      } else {
+        showToast('进入设备库');
+      }
+    }
+    press = null;
+    drag = null;
+  }
+  cvs.addEventListener('pointerup', release);
+  cvs.addEventListener('pointercancel', release);
+
+  // 便于分享/调试： #pick=客厅:2 直接进入某台设备的选中详情
+  if (location.hash.startsWith('#pick=')) {
+    const parts = decodeURIComponent(location.hash.slice(6)).split(':');
+    const sec = SECTORS.find(s => s.name === parts[0]);
+    if (sec) pick = { sec: sec.name, idx: clamp(parseInt(parts[1], 10) || 0, 0, sec.items.length - 1) };
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
