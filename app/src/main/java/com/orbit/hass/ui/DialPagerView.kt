@@ -487,8 +487,9 @@ class DialPagerView @JvmOverloads constructor(
                 downX = event.x
                 downY = event.y
                 downInCircle = hypot(event.x - cx, event.y - cy) <= dm(165f)
+                // homeBg 是大范围取消选中热区（圆心 cy），必须让位给中心圆 homeCenter（圆心 hcy）和圆点
                 val hit = hits.filter { it.contains(event.x, event.y, 1.08f) }
-                    .minByOrNull { if (it.key == "hub" || it.key == "backdrop") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
+                    .minByOrNull { if (it.key == "hub" || it.key == "backdrop" || it.key == "homeBg") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
                 downHit = hit
                 pressedKey = hit?.key
                 pressedId = deviceFor(pressedKey)
@@ -1535,10 +1536,13 @@ class DialPagerView @JvmOverloads constructor(
             offset == pageIndex.toFloat() && animator == null) invalidate()
     }
 
-    // 1.9.27 全屏环：直径 708 逻辑（89% 屏宽），底缘 748 让出物理麦克风图标（y 752 起）
-    private fun homeHcy(): Float = cy - dm(6f)
-    private fun homeRMid(): Float = dm(304f)
-    private fun homeBandW(): Float = dm(100f)
+    // 1.9.28 全屏环：麦克风收进环内后不再给环形底留位，环径放大到 768 逻辑（96% 屏宽），贴圆屏可视边
+    private fun homeHcy(): Float = cy
+    private fun homeRMid(): Float = dm(330f)
+    private fun homeBandW(): Float = dm(108f)
+
+    /** 全屋全屏环页：麦克风收进环内底部（VoiceView 据此移动麦克风图标与触控区） */
+    val homeMicInside: Boolean get() = !standby && page == 0
     private fun homeRIn(): Float = homeRMid() - homeBandW() / 2f
     private fun homeROut(): Float = homeRMid() + homeBandW() / 2f
 
@@ -1665,7 +1669,7 @@ class DialPagerView @JvmOverloads constructor(
             val px = cx + rMid * cos(a).toFloat()
             val py = hcy + rMid * sin(a).toFloat()
             val d = hypot(x - px, y - py)
-            if (d <= dm(48f) && d < bestD) {
+            if (d <= dm(50f) && d < bestD) {
                 bestD = d
                 best = i
             }
@@ -2076,9 +2080,9 @@ class DialPagerView @JvmOverloads constructor(
         canvas.drawCircle(cx, hcy, rIn, stroke)
 
         // 1.9.27 简化刻度：不再画随环转动的设备细刻度（圆点本身就是刻度），只保留速度流光弧
-        // 速度流光：转动时贴着环外缘绕行的三段浅青弧
+        // 速度流光：转动时贴着环外缘内侧绕行的三段浅青弧（全屏环贴边，放外缘内侧避免被圆屏裁掉）
         if (speed > 0.03f) {
-            val sr = rOut + dm(4f)
+            val sr = rOut - dm(3f)
             homeRect.set(cx - sr, hcy - sr, cx + sr, hcy + sr)
             stroke.strokeWidth = dm(2.8f)
             stroke.color = argb(0.36f * speed, 0xFF7DE9DB.toInt())
@@ -2119,7 +2123,7 @@ class DialPagerView @JvmOverloads constructor(
 
         // 2) 设备圆点：远小近大 + 离焦点越远越暗；选中项最后画、盖在最上层
         val chord = 2f * rMid * sin(Math.toRadians(step / 2.0)).toFloat()
-        val baseDotR = min(dm(36f), (chord / 2f - dm(4f)).coerceAtLeast(dm(14f)))
+        val baseDotR = min(dm(38f), (chord / 2f - dm(4f)).coerceAtLeast(dm(14f)))
         for (pass in 0..1) {
             for (i in 0 until n) {
                 val isPick = pick == i
@@ -4178,7 +4182,7 @@ class DialPagerView @JvmOverloads constructor(
         val h = dm(31f)
         val totalW = padH * 2 + dot + gap + tw
         // 全屏设备环占满屏幕：全屋页状态胶囊收进环内顶部，其它页仍贴屏幕顶部
-        val chipY = if (page == 0) homeHcy() - homeRIn() + dm(44f) else cy - dm(308.8f)
+        val chipY = if (page == 0) homeHcy() - homeRIn() + dm(52f) else cy - dm(308.8f)
         val rect = RectF(cx - totalW / 2f, chipY - h / 2f, cx + totalW / 2f, chipY + h / 2f)
 
         fill.shader = null
@@ -4205,8 +4209,8 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        // 全屋页环占满屏幕：页点收进环内底部，避免压在环带与设备圆点上
-        val y = if (page == 0) homeHcy() + homeRIn() - dm(36f) else cy + dm(334f)
+        // 全屋页环占满屏幕：页点收进环内底部（上方留出麦克风位置），避免压在环带与设备圆点上
+        val y = if (page == 0) homeHcy() + homeRIn() - dm(74f) else cy + dm(334f)
         val scale = min(1f, 280f / (pageCount * 15.2f + 14.4f))
         val h = dm(7.2f) * scale
         val onW = dm(21.6f) * scale

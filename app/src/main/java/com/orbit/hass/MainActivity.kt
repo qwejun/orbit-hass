@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
     private lateinit var repo: HassRepository
     private lateinit var library: DeviceLibrary
     private lateinit var dial: DialPagerView
+    private lateinit var voiceView: VoiceView
     private lateinit var overlay: SettingsOverlay
     private lateinit var voice: VoiceController
     private var resumed = false
@@ -49,6 +50,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
 
     private fun syncVoice() {
         if (!::voice.isInitialized) return
+        if (::voiceView.isInitialized && ::dial.isInitialized) voiceView.setMicInside(dial.homeMicInside)
         voice.sync(resumed && hasWindowFocus() && !overlay.isShowing &&
             library.visibility != View.VISIBLE && !dial.choosingFunction, dial.inStandby)
     }
@@ -103,7 +105,7 @@ class MainActivity : AppCompatActivity(), DialPagerView.Listener {
             setBackgroundColor(0xFF070A0E.toInt())
         }
         root.addView(dial, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val voiceView = VoiceView(this)
+        voiceView = VoiceView(this)
         root.addView(voiceView, FrameLayout.LayoutParams(-1, -1))
         library = DeviceLibrary(this, repo)
         library.onTyping = { idle.activity(SystemClock.uptimeMillis()) }

@@ -34,9 +34,21 @@ class VoiceView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val type = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F8FF.toInt() }
-    // 6 点钟位置（底部页点下方、表盘外圈）：只画麦克风图标，不画外圈。
+    // 默认 6 点钟位置（底部页点下方、表盘外圈）：只画麦克风图标，不画外圈。
     // 触控区紧贴图标，避免与上方页点（y 719..749）的点击区重叠。
-    private val mic = RectF(375f, 752f, 425f, 792f)
+    // 全屋全屏环页：麦克风收进环内底部居中（1.9.27 起），不再贴在屏幕最下边。
+    private val micBottom = RectF(375f, 752f, 425f, 792f)
+    private val micInner = RectF(375f, 620f, 425f, 660f)
+    private var homeInside = false
+    private val mic: RectF get() = if (homeInside) micInner else micBottom
+
+    /** 全屋页全屏环时把麦克风收进环内底部（中心 400,628） */
+    fun setMicInside(v: Boolean) {
+        if (homeInside != v) {
+            homeInside = v
+            invalidate()
+        }
+    }
     private val orbit = RectF(48f, 48f, 752f, 752f)
     private val blue = 0xFF70DDFF.toInt()
     private val violet = 0xFFB9AAFF.toInt()
