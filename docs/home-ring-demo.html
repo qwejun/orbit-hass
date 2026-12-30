@@ -20,11 +20,6 @@
 </head>
 <body>
 <canvas id="dial"></canvas>
-<div class="hint">
-  <b>全屋 16 台设备排在一个整圆环上，没有分隔线</b>。在环上按住<b>转动整个环</b>，转盘带惯性、松手吸附，<br>
-  正对顶部焦点的设备自动选中，中间显示它的名字和状态。<br>
-  <span>拖圆环</span>旋转整盘　<span>点圆点</span>把它转到焦点并选中　<span>点中间</span>开控制　<span>点环外空白</span>回到全屋 13
-</div>
 <script>
 (() => {
   const cvs = document.getElementById('dial');
@@ -214,25 +209,6 @@
       ctx.stroke();
     }
     ctx.restore();
-  }
-
-  function drawTopChip() {
-    const w = 172, h = 36, x = CX - w / 2, y = 34;
-    roundRect(x, y, w, h, 18);
-    ctx.fillStyle = 'rgba(255,255,255,0.055)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x + 26, y + h / 2, 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#4ADE80';
-    ctx.fill();
-    ctx.fillStyle = '#B9C9DA';
-    ctx.font = `500 18px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('全屋 · 已连接', x + 38, y + h / 2 + 1);
   }
 
   // 一条完整无分隔的圆环：深色玻璃弧带 + 内外细边 + 顶部一段焦点高亮弧
@@ -448,21 +424,12 @@
       ctx.textAlign = 'left';
       ctx.fillText(stText, CX - sw / 2 + 32, 446);
       ctx.textAlign = 'center';
-      ctx.font = `400 19px ${FONT}`;
-      ctx.fillStyle = 'rgba(130,150,172,0.95)';
-      ctx.fillText('点中间 · 打开控制', CX, 500);
       return;
     }
     const on = DEVICES.reduce((n, it) => n + (it.online ? 1 : 0), 0);
     ctx.fillStyle = '#EEF4FA';
     ctx.font = `300 140px ${FONT}`;
-    ctx.fillText(String(on), CX, 378);
-    ctx.fillStyle = '#9FB1C4';
-    ctx.font = `400 28px ${FONT}`;
-    ctx.fillText(`在线 · 共 ${N} 台`, CX, 486);
-    ctx.font = `400 19px ${FONT}`;
-    ctx.fillStyle = 'rgba(110,126,145,0.85)';
-    ctx.fillText('转一下圆环选设备', CX, 532);
+    ctx.fillText(String(on), CX, 440);
   }
 
   function drawToast(now) {
@@ -513,7 +480,6 @@
     ctx.strokeStyle = 'rgba(255,255,255,0.07)';
     ctx.stroke();
 
-    drawTopChip();
     drawRing(speed);
 
     // 选中的设备更突出：非选中整体压暗，选中放大更多并保留 100% 亮度
@@ -614,7 +580,6 @@
       }
     } else if (downCenter) {
       if (pick !== null) showToast(`打开「${DEVICES[pick].full}」控制页`);
-      else showToast('进入设备库');
     } else if (downBg) {
       pick = null;
     }

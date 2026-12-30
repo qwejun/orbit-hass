@@ -20,11 +20,6 @@
 </head>
 <body>
 <canvas id="dial"></canvas>
-<div class="hint">
-  <b>环转到设备停稳后，自动弹出这台设备的快捷开关卡，点一下就能开关</b>。<br>
-  卡片按设备类型变：开关类（水暖毯等）一个大开关；灯有开关 + 亮度滑条；空调有开关 + 温度加减；窗帘有打开/关闭；扫地机/打印机看状态。<br>
-  <span>拖圆环</span>旋转　<span>停稳</span>弹出开关卡　<span>再转</span>卡片收起　<span>点卡片外</span>回全屋 13　<span>点上方图标/名称</span>进完整控制　<span>9 秒无操作自动收起</span>
-</div>
 <script>
 (() => {
   const cvs = document.getElementById('dial');
@@ -186,26 +181,6 @@
       ctx.beginPath(); ctx.moveTo(0, -s * 0.9); ctx.lineTo(0, -s * 0.1); ctx.stroke();
     }
     ctx.restore();
-  }
-
-  // 顶部胶囊收进环内顶部
-  function drawTopChip() {
-    const w = 168, h = 34, x = CX - w / 2, y = HCY - R_IN + 62;
-    roundRect(x, y, w, h, 17);
-    ctx.fillStyle = 'rgba(255,255,255,0.055)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x + 25, y + h / 2, 4.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#4ADE80';
-    ctx.fill();
-    ctx.fillStyle = '#B9C9DA';
-    ctx.font = `500 17px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('全屋 · 已连接', x + 37, y + h / 2 + 1);
   }
 
   function drawRing(spinT) {
@@ -525,12 +500,7 @@
       const on = DEVICES.reduce((n, it) => n + (it.online ? 1 : 0), 0);
       ctx.fillStyle = '#EEF4FA';
       ctx.font = `300 168px ${FONT}`;
-      ctx.fillText(String(on), CX, 386);
-      ctx.fillStyle = '#9FB1C4';
-      ctx.font = `400 31px ${FONT}`;
-      ctx.fillText(`在线 · 共 ${N} 台`, CX, 498);
-      ctx.font = `400 21px ${FONT}`;
-      ctx.fillStyle = 'rgba(110,126,145,0.85)';
+      ctx.fillText(String(on), CX, 400);
       return;
     }
     const item = DEVICES[pick];
@@ -703,7 +673,6 @@
     ctx.strokeStyle = 'rgba(255,255,255,0.07)';
     ctx.stroke();
 
-    drawTopChip();
     drawRing(speed);
 
     for (let i = 0; i < N; i++) {
@@ -810,10 +779,7 @@
     }
     // 3) 环内区域
     if (r < R_IN - 16) {
-      if (pick === null) {
-        press = { type: 'lib' };
-        return;
-      }
+      if (pick === null) return;
       const compact = cardAnim < 0.5;
       if (compact && p.y >= 408 && p.y <= 468 && Math.abs(p.x - CX) <= 140) {
         press = { type: 'pill' };   // 点状态胶囊：重新弹出开关卡
@@ -908,9 +874,6 @@
         pick = null;
         settleAt = 0;
         cardAutoHidden = false;
-        break;
-      case 'lib':
-        showToast('进入设备库');
         break;
     }
   }

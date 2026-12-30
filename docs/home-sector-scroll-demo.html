@@ -20,11 +20,6 @@
 </head>
 <body>
 <canvas id="dial"></canvas>
-<div class="hint">
-  <b>圆点是设备图标</b>（灯 / 空调 / 窗帘 / 吹风 / 扫地机 / 打印机…）。<b>选中哪个图标，中间就显示哪台的详情</b>，点中间打开控制。<br>
-  <b>在弧带里沿圆弧滑动</b>可以滚动：客厅有 6 台，一屏 5 个，滑一下看到第 6 台。<br>
-  <span>点图标</span>选中看详情　<span>滑弧带</span>滚动换选中　<span>点弧带空白</span>选中房间　<span>点中间</span>开控制 / 设备库 / 回全屋
-</div>
 <script>
 (() => {
   const cvs = document.getElementById('dial');
@@ -217,25 +212,6 @@
     ctx.restore();
   }
 
-  function drawTopChip() {
-    const w = 172, h = 36, x = CX - w / 2, y = 34;
-    roundRect(x, y, w, h, 18);
-    ctx.fillStyle = 'rgba(255,255,255,0.055)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x + 26, y + h / 2, 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#4ADE80';
-    ctx.fill();
-    ctx.fillStyle = '#B9C9DA';
-    ctx.font = `500 18px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('全屋 · 已连接', x + 38, y + h / 2 + 1);
-  }
-
   function drawBand(sec) {
     const sel = selected === sec.name;
     const dim = (selected !== null && !sel) || (pick !== null && pick.sec !== sec.name);
@@ -370,14 +346,16 @@
       const all = SECTORS.flatMap(s => s.items);
       const on = all.reduce((n, it) => n + (it.online ? 1 : 0), 0);
       big = String(on);
-      sub = `在线 · 共 ${all.length} 台`;
+      sub = '';
     }
     ctx.fillStyle = '#EEF4FA';
     ctx.font = `300 ${big.length <= 2 ? 140 : 104}px ${FONT}`;
-    ctx.fillText(big, CX, 378);
-    ctx.fillStyle = '#9FB1C4';
-    ctx.font = `400 28px ${FONT}`;
-    ctx.fillText(sub, CX, 486);
+    ctx.fillText(big, CX, 440);
+    if (sub) {
+      ctx.fillStyle = '#9FB1C4';
+      ctx.font = `400 28px ${FONT}`;
+      ctx.fillText(sub, CX, 486);
+    }
   }
 
   function drawToast(now) {
@@ -421,7 +399,6 @@
     ctx.strokeStyle = 'rgba(255,255,255,0.07)';
     ctx.stroke();
 
-    drawTopChip();
 
     for (const sec of SECTORS) drawBand(sec);
 

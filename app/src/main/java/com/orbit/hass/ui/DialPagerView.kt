@@ -1342,8 +1342,6 @@ class DialPagerView @JvmOverloads constructor(
             drawCentered(canvas, "亮度预览", cx, cy - dm(56f), dm(185f))
             setText(dm(58f), 0xFFFFDC94.toInt(), 0f, 1)
             drawCentered(canvas, if (valid) "${motion.percent}%" else "—", cx, cy + dm(19f), dm(230f))
-            setText(dm(17f), C.LABEL)
-            drawCentered(canvas, if (valid) "松开应用 · 横移取消" else "已取消", cx, cy + dm(72f), dm(202f))
         } else if (motion.mode == DialDrag.Mode.PRESS && pressedKey != null) {
             val elapsed = (SystemClock.uptimeMillis() - pressTime).coerceAtLeast(0)
             val hold = longPressAction != null
@@ -1689,16 +1687,6 @@ class DialPagerView @JvmOverloads constructor(
             resetHomeCard()
             handler.removeCallbacks(homePulse)
             invalidate()
-        }
-    }
-
-    private fun onHomeCenterTap() {
-        val cells = homeModelCache?.cells
-        val idx = homePickIdx
-        if (idx != null && cells != null && idx in cells.indices) {
-            onHomeCellTap(cells[idx])
-        } else {
-            listener?.onDevices()
         }
     }
 
@@ -2613,10 +2601,7 @@ class DialPagerView @JvmOverloads constructor(
             drawHubBase(canvas)
             setText(dm(30f), C.TEXT, 0.02f, 1)
             drawCentered(canvas, "还没有设备", cx, cy - dm(22f), dm(240f))
-            setText(dm(16f), C.TEXT2, 0.04f)
-            drawCentered(canvas, "在网页添加房间页后自动汇总", cx, cy + dm(18f), dm(250f))
             drawHomeLibrary(canvas, 96f, collect, out)
-            if (collect) out.add(Hit("homeCenter", cx, cy, dm(160f), dm(160f)) { onHomeCenterTap() })
             return
         }
         if (homeCacheU != u) {
@@ -2883,17 +2868,12 @@ class DialPagerView @JvmOverloads constructor(
             }
             setText(bigSize, C.TEXT, 0.01f, 3)
             val fm = textPaint.fontMetrics
-            drawCentered(canvas, big, cx, hcy - dm(34f) - (fm.ascent + fm.descent) / 2f, dm(360f))
-            setText(dm(34f), 0xFF9FB1C4.toInt(), 0.08f)
-            val fm2 = textPaint.fontMetrics
-            drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(92f) - (fm2.ascent + fm2.descent) / 2f, dm(380f))
+            drawCentered(canvas, big, cx, hcy - (fm.ascent + fm.descent) / 2f, dm(360f))
         }
 
-        // 4) 热区：卡片控件 > 卡片整块 > 环内空白取消选中；未选中时点中心进设备库
+        // 4) 热区：卡片控件 > 卡片整块 > 环内空白取消选中；未选中时中心不响应点击
         if (collect) {
-            if (pick == null) {
-                out.add(Hit("homeCenter", cx, hcy, dm(168f), dm(168f)) { onHomeCenterTap() })
-            } else {
+            if (pick != null) {
                 val cell = cells[pick]
                 val cst = states[cell.id]
                 val ckey = cell.key
@@ -3700,8 +3680,6 @@ class DialPagerView @JvmOverloads constructor(
             drawCentered(canvas, "拓竹打印机", cx, cy - dm(58f), dm(240f))
             setText(dm(30f), C.TEXT, 0.02f, 1)
             drawCentered(canvas, "未发现打印机", cx, cy - dm(6f), dm(260f))
-            setText(dm(16f), C.TEXT2, 0.04f)
-            drawCentered(canvas, "在 Home Assistant 添加 Bambu Lab 集成后自动显示", cx, cy + dm(44f), dm(250f))
             return
         }
         val accent = printerAccent(p)
@@ -4231,8 +4209,6 @@ class DialPagerView @JvmOverloads constructor(
             drawCentered(canvas, "扫地机器人", cx, cy - dm(58f), dm(240f))
             setText(dm(30f), C.TEXT, 0.02f, 1)
             drawCentered(canvas, "未发现扫地机", cx, cy - dm(6f), dm(260f))
-            setText(dm(16f), C.TEXT2, 0.04f)
-            drawCentered(canvas, "在 Home Assistant 添加扫地机集成后自动显示", cx, cy + dm(44f), dm(250f))
             return
         }
         val accent = vacuumAccent(v)
@@ -4816,10 +4792,11 @@ class DialPagerView @JvmOverloads constructor(
         val interactive = collect && !covered
         if (!covered) {
             when {
-                page == 0 -> "${title.ifBlank { "全屋" }} · $connText"
+                // 全屋页已连接时中心已有「在线 · 共 N 台」，顶部不再重复显示胶囊；仅异常连接状态保留提示
+                page == 0 -> if (conn.kind == ConnKind.CONNECTED) null else "${title.ifBlank { "全屋" }} · $connText"
                 title.isBlank() || page == 6 -> chipText
                 else -> "$title · $connText"
-            }.let { drawChip(canvas, dotColor, it, interactive, out) }
+            }?.let { drawChip(canvas, dotColor, it, interactive, out) }
             if (pageCount > 1) drawDots(canvas, interactive, out)
         }
         if (interactive) {
