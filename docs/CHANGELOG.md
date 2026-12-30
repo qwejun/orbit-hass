@@ -9,7 +9,7 @@
 - **问题**：1.9.31 装上后正常一会儿，设备直接显示「令牌无效」（此时 HA 无 WiFi 密码错误，只有 16:51 一条 `/api/websocket` 无效认证）。
 - **原因**：1.9.31 只在启动时按 `tokenExpiresAt`（设备时钟）判断是否到期再刷新；设备时钟与真实时间有偏差时 access_token 实际已过期但 App 认为未到期，WebSocket 带着过期令牌连接收到 `auth_invalid` 就直接切「令牌无效」，REST 401 也直接判死，都没有尝试刷新。
 - **修复**：新增 `HassRepository.forceRefreshToken()`，在 WS `auth_invalid`、`connectNow`/`refreshStates` 401、`callService` 401 时都先强制用 refresh_token 换新令牌并重试一次（10 秒内不重复刷），仍失败才置 `AUTH_FAILED`；`freshToken()` 对 `tokenExpiresAt > now + 1860` 的异常值按已过期处理，兜底时钟偏差；修复 `refreshStates` 中可变 `res` 的智能转换编译错误。
-- 本地离线编译通过，APK `release-output/Orbit-1.9.32.apk`。**真机验证待设备重新上线后补**（设备当前 USB/局域网均不可达）。
+- 本地离线编译通过，APK `release-output/Orbit-1.9.32.apk`。真机 1.9.32/66 验证通过：设备重新上线后覆盖安装，启动即用 refresh_token 自动续期恢复「已连接 13/16」，不再显示「令牌无效」；点麦克风进入「正在聆听」；HA 日志 16:59 后无新的 invalid authentication（[36-home-1.9.32.png](screenshots/36-home-1.9.32.png)、[36-voice-listening-1.9.32.png](screenshots/36-voice-listening-1.9.32.png)）。
 
 ## 1.9.31 开发版
 
