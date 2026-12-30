@@ -255,9 +255,9 @@
     ctx.beginPath(); ctx.arc(CX, HCY, R_IN - 4, rad(-90 - 9), rad(-90 + 9));
     ctx.lineWidth = 1.8; ctx.strokeStyle = 'rgba(125,233,219,0.30)'; ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(CX, HCY - R_IN + 18);
-    ctx.lineTo(CX - 7, HCY - R_IN + 4);
-    ctx.lineTo(CX + 7, HCY - R_IN + 4);
+    ctx.moveTo(CX, HCY - R_IN + 4);
+    ctx.lineTo(CX - 7, HCY - R_IN + 18);
+    ctx.lineTo(CX + 7, HCY - R_IN + 18);
     ctx.closePath();
     ctx.fillStyle = `rgba(125,233,219,${glow})`;
     ctx.fill();
@@ -573,15 +573,15 @@
     ctx.beginPath(); ctx.arc(CX, icY + 12, 250, 0, Math.PI * 2); ctx.fill();
 
     // 从顶部选中圆点向下的一束柔光
-    const beam = ctx.createLinearGradient(0, HCY - R_IN - 4, 0, icY + 20);
+    const beam = ctx.createLinearGradient(0, HCY - R_IN + 2, 0, icY - 28);
     beam.addColorStop(0, rgba(glowCol, 0.16 * pulse));
     beam.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = beam;
     ctx.beginPath();
-    ctx.moveTo(CX - 86, HCY - R_IN - 4);
-    ctx.lineTo(CX + 86, HCY - R_IN - 4);
-    ctx.lineTo(CX + 40, icY + 20);
-    ctx.lineTo(CX - 40, icY + 20);
+    ctx.moveTo(CX - 76, HCY - R_IN + 2);
+    ctx.lineTo(CX + 76, HCY - R_IN + 2);
+    ctx.lineTo(CX + 34, icY - 28);
+    ctx.lineTo(CX - 34, icY - 28);
     ctx.closePath();
     ctx.fill();
 

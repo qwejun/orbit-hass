@@ -1,8 +1,14 @@
 # 版本记录（Changelog）
 
-记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.29 开发版（versionCode 63）**。
+记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.30 开发版（versionCode 64）**。
 
 当前任务与验收证据见 [开发进度与交接](PROGRESS.md)。下文记录各版实现，历史状态以对应版本为准。
+
+## 1.9.30 开发版
+
+- **顶部焦点三角方向修正**：全屋环顶部焦点弧下方的小三角原先 `tipY = hcy - rIn + 20`、`baseY = hcy - rIn + 6`（尖角朝下指向圆心，方向反了），现对调为尖角朝上（`tipY = hcy - rIn + 4`、`baseY = hcy - rIn + 18`），指向顶部选中的圆点；`docs/home-ring-demo.html` 与 `docs/home-quick-card-demo.html` 原型同步。
+- **顶部选中光束收短**：原 `bTop = hcy - rIn - 8`、`bBot = hcy - 88`（从圆点下方一直铺到中心图标以下，约 196 逻辑长）；现改为 `bTop = hcy - rIn + 2`、`bBot = hcy - 172`（只铺到图标上方，宽 92→40），渐变端点同步，并 `clipPath` 到环内侧圆（半径 `rIn`）避免压到环带；`home-quick-card-demo.html`、`home-ring-demo.html` 原型同步。
+- 本地离线编译通过，APK `release-output/Orbit-1.9.30.apk`。真机 1.9.30/64 验证通过（截图 [33-home-focus-arrow.png](screenshots/33-home-focus-arrow.png) 未选中与选中三角均朝上指向顶部圆点；[34-home-focus-beam.png](screenshots/34-home-focus-beam.png) 选中客厅空调光束收短到图标上方）。
 
 ## 1.9.29 开发版
 

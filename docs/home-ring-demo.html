@@ -316,11 +316,11 @@
     ctx.lineWidth = 1.8;
     ctx.strokeStyle = 'rgba(125,233,219,0.30)';
     ctx.stroke();
-    // 焦点三角：从焦点弧指向圆心方向
+    // 焦点三角：指向上方选中的圆点
     ctx.beginPath();
-    ctx.moveTo(CX, HCY - R_IN + 20);
-    ctx.lineTo(CX - 7, HCY - R_IN + 6);
-    ctx.lineTo(CX + 7, HCY - R_IN + 6);
+    ctx.moveTo(CX, HCY - R_IN + 4);
+    ctx.lineTo(CX - 7, HCY - R_IN + 18);
+    ctx.lineTo(CX + 7, HCY - R_IN + 18);
     ctx.closePath();
     ctx.fillStyle = `rgba(125,233,219,${glow})`;
     ctx.fill();
@@ -428,15 +428,15 @@
       ctx.arc(CX, 344, 240, 0, Math.PI * 2);
       ctx.fill();
       // 从顶部选中的圆点向下打一束柔光到中心图标，聚焦感更强
-      const beam = ctx.createLinearGradient(0, HCY - R_IN - 8, 0, 336);
+      const beam = ctx.createLinearGradient(0, HCY - R_IN + 2, 0, 228);
       beam.addColorStop(0, rgba(glowCol, 0.17 * pulse));
       beam.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = beam;
       ctx.beginPath();
-      ctx.moveTo(CX - 96, HCY - R_IN - 8);
-      ctx.lineTo(CX + 96, HCY - R_IN - 8);
-      ctx.lineTo(CX + 42, 336);
-      ctx.lineTo(CX - 42, 336);
+      ctx.moveTo(CX - 76, HCY - R_IN + 2);
+      ctx.lineTo(CX + 76, HCY - R_IN + 2);
+      ctx.lineTo(CX + 34, 228);
+      ctx.lineTo(CX - 34, 228);
       ctx.closePath();
       ctx.fill();
       // 图标本体带发光

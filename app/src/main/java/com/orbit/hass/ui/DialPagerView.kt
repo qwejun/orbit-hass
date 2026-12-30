@@ -1874,8 +1874,8 @@ class DialPagerView @JvmOverloads constructor(
     private fun homeBeamShader(color: Int): LinearGradient {
         homeBeamCache[color]?.let { return it }
         val hcy = homeHcy()
-        val topY = hcy - homeRIn() - dm(8f)
-        val botY = hcy - dm(88f)
+        val topY = hcy - homeRIn() + dm(2f)
+        val botY = hcy - dm(172f)
         val g = LinearGradient(
             0f, topY, 0f, botY,
             intArrayOf(argb(0.17f, color), 0x00000000), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
@@ -2721,7 +2721,7 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
-        // 顶部焦点弧（外柔光 + 亮弧 + 内侧细弧）+ 指向圆心的小三角
+        // 顶部焦点弧（外柔光 + 亮弧 + 内侧细弧）+ 指向顶部选中圆点的小三角
         val glow = 0.78f + 0.22f * speed
         val focusR = rIn - dm(10f)
         stroke.strokeCap = Paint.Cap.ROUND
@@ -2739,8 +2739,8 @@ class DialPagerView @JvmOverloads constructor(
         canvas.drawArc(homeRect, -99f, 18f, false, stroke)
         stroke.strokeCap = Paint.Cap.BUTT
         path.reset()
-        val tipY = hcy - rIn + dm(20f)
-        val baseY = hcy - rIn + dm(6f)
+        val tipY = hcy - rIn + dm(4f)
+        val baseY = hcy - rIn + dm(18f)
         path.moveTo(cx, tipY)
         path.lineTo(cx - dm(7f), baseY)
         path.lineTo(cx + dm(7f), baseY)
@@ -2796,18 +2796,30 @@ class DialPagerView @JvmOverloads constructor(
             fill.alpha = 255
             fill.shader = null
 
-            // 顶部选中圆点向中心图标打下的一束柔光
-            val bTop = hcy - rIn - dm(8f)
-            val bBot = hcy - dm(88f)
+            // 顶部选中圆点向中心图标打下的一束柔光（收短到只铺到图标上方）
+            val bTop = hcy - rIn + dm(2f)
+            val bBot = hcy - dm(172f)
             path.reset()
-            path.moveTo(cx - dm(112f), bTop)
-            path.lineTo(cx + dm(112f), bTop)
-            path.lineTo(cx + dm(48f), bBot)
-            path.lineTo(cx - dm(48f), bBot)
+            path.moveTo(cx - dm(92f), bTop)
+            path.lineTo(cx + dm(92f), bTop)
+            path.lineTo(cx + dm(40f), bBot)
+            path.lineTo(cx - dm(40f), bBot)
             path.close()
             fill.shader = homeBeamShader(glowCol)
             fill.alpha = (pulse * 255f).toInt().coerceIn(0, 255)
+            // 裁到环内侧，光束从内缘干净地起笔、不压到环带上
+            canvas.save()
+            path.reset()
+            path.addCircle(cx, hcy, rIn, Path.Direction.CW)
+            canvas.clipPath(path)
+            path.reset()
+            path.moveTo(cx - dm(92f), bTop)
+            path.lineTo(cx + dm(92f), bTop)
+            path.lineTo(cx + dm(40f), bBot)
+            path.lineTo(cx - dm(40f), bBot)
+            path.close()
             canvas.drawPath(path, fill)
+            canvas.restore()
             fill.alpha = 255
             fill.shader = null
 
