@@ -1511,7 +1511,7 @@ class DialPagerView @JvmOverloads constructor(
                 else -> if (light) R.drawable.ic_light else if (fn.entity.startsWith("cover.")) R.drawable.ic_curtain else R.drawable.ic_home
             }
             val text = when {
-                fn == null -> "长按选择"
+                fn == null -> ""
                 !online -> "未连接"
                 else -> fn.status
             }
@@ -2899,13 +2899,6 @@ class DialPagerView @JvmOverloads constructor(
             // 快捷开关卡（停稳后弹出）
             if (homeCardAnim > 0.01f) {
                 drawHomeCard(canvas, cell, st, now, on)
-                val L = homeCardLayout(cell, st)
-                val ha = ((homeCardAnim - 0.5f) * 2f).coerceIn(0f, 1f)
-                if (ha > 0.01f) {
-                    setText(dm(18f), argb(0.92f * ha, 0xFF8094AA.toInt()), 0.02f)
-                    val hf = textPaint.fontMetrics
-                    drawCentered(canvas, "轻触名称进入控制页", cx, L.y + L.h + dm(24f) - (hf.ascent + hf.descent) / 2f, dm(320f))
-                }
             } else {
                 homeKnobBusy = false
             }
@@ -2923,8 +2916,6 @@ class DialPagerView @JvmOverloads constructor(
             setText(dm(34f), 0xFF9FB1C4.toInt(), 0.08f)
             val fm2 = textPaint.fontMetrics
             drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(92f) - (fm2.ascent + fm2.descent) / 2f, dm(380f))
-            setText(dm(23f), 0xFF6F7D8C.toInt(), 0.04f)
-            drawCentered(canvas, "旋转圆环选择设备", cx, hcy + dm(146f), dm(300f))
         }
 
         // 4) 热区：卡片控件 > 卡片整块 > 环内空白取消选中；未选中时点中心进设备库
@@ -3031,8 +3022,6 @@ class DialPagerView @JvmOverloads constructor(
             drawDivider(canvas, cy + dm(22f))
             setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
             drawCentered(canvas, if (onLights.isEmpty()) "平均亮度 —" else "平均亮度 $avg%", cx, cy + dm(48f), dm(230f))
-            setText(dm(11.6f), C.TEXT3, 0.08f)
-            drawCentered(canvas, "点此展开 · 上下滑动亮灯调光", cx, cy + dm(76f), dm(200f))
 
             val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
             val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
@@ -3234,8 +3223,6 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
-        setText(dm(11.8f), C.TEXT3, 0.06f)
-        drawCentered(canvas, "轻点切换 · 长按调节亮度", cx, bottom - dm(18f), panelW - dm(60f))
 
         canvas.restore()
     }
@@ -3333,9 +3320,7 @@ class DialPagerView @JvmOverloads constructor(
         drawDivider(canvas, cy + dm(22f))
         val env = roomEnvText(spec, states)
         setText(dm(13f), 0xFF7F8F9F.toInt(), 0.04f)
-        drawCentered(canvas, env.ifBlank { "点此展开灯光" }, cx, cy + dm(48f), dm(246f))
-        setText(dm(11.6f), C.TEXT3, 0.08f)
-        drawCentered(canvas, "轻点展开 · 四角直接控制", cx, cy + dm(76f), dm(220f))
+        drawCentered(canvas, env, cx, cy + dm(48f), dm(246f))
 
         val xs = floatArrayOf(cx - dm(167.2f), cx + dm(167.2f), cx - dm(167.2f), cx + dm(167.2f))
         val ys = floatArrayOf(cy - dm(167.2f), cy - dm(167.2f), cy + dm(167.2f), cy + dm(167.2f))
@@ -4479,15 +4464,6 @@ class DialPagerView @JvmOverloads constructor(
         }
 
         }
-        if (v.mapEntity != null) {
-            val hint = when {
-                showMap -> "轻点地图切回仪表"
-                !v.showProgress -> "轻点电池切换地图"
-                else -> "轻点圆环切换地图"
-            }
-            setText(dm(12.5f), C.TEXT3, 0.08f)
-            drawCentered(canvas, hint, cx, cy + dm(156f), dm(200f))
-        }
         if (pageCollect && v.mapEntity != null) {
             out.add(Hit("vacMapToggle", cx, rcY, dm(102f), dm(102f)) {
                 vacMapMode = !vacMapMode
@@ -4781,7 +4757,7 @@ class DialPagerView @JvmOverloads constructor(
 
         if (pages.size > 1) {
             setText(dm(13.5f), C.TEXT2, 0.05f)
-            drawCentered(canvas, "${vacProgramsPage + 1} / ${pages.size} · 轻点翻页", cx, cy + dm(226f), dm(220f))
+            drawCentered(canvas, "${vacProgramsPage + 1} / ${pages.size}", cx, cy + dm(226f), dm(220f))
             if (collect) out.add(Hit("vacProgsPage", cx, cy + dm(226f), dm(96f), dm(18f)) {
                 vacProgramsPage = (vacProgramsPage + 1) % pages.size
                 invalidate()

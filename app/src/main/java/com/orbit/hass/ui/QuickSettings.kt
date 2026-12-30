@@ -107,7 +107,6 @@ internal class QuickSettings(context: Context) : FrameLayout(context) {
         }
         if (prompt == null) {
             canvas.label("快捷设置", -285f, 31f, white, true)
-            canvas.label("轻点圆钮切换", 311f, 20f, muted)
         }
         canvas.restore()
     }

@@ -147,7 +147,7 @@ class DeviceLibrary(context: Context, private val repo: HassRepository) : Linear
                 sub.setTextColor(muted)
                 title.text = options[position].label
                 title.setTextColor(blue)
-                sub.text = "轻点执行"
+                sub.text = ""
             }
             return box
         }
@@ -320,7 +320,7 @@ class DeviceLibrary(context: Context, private val repo: HassRepository) : Linear
             rows = DeviceCatalog.filter(source, states, repo.bindings.value.aliases, types.value, key, rooms, areas.value)
             header.text = (if (pinned) "我的收藏" else "全部设备") + " · " + rows.size
             detail.text = prefix + when {
-                rows.isNotEmpty() -> "点选查看状态、控制或收藏"
+                rows.isNotEmpty() -> ""
                 key.isNotBlank() || types.value != null || areas.value != null -> "无匹配，请调整房间、类型或关键词"
                 pinned -> "切换到全部设备添加收藏"
                 else -> "未找到实体，请刷新或检查配置"
