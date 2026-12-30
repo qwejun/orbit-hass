@@ -227,7 +227,10 @@ class HassRepository(context: Context) {
             store.save(next)
             next.token
         } else {
-            // 刷新失败：保留旧令牌，后续 REST 401 会切到「令牌无效」，提示用户重新登录
+            // 刷新被 HA 拒绝（refresh_token 失效或不属于本客户端 client_id）：直接标记令牌无效，提示重新登录
+            if (r.code == 401 && settings === s) {
+                _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+            }
             s.token
         }
     }

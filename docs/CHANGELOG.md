@@ -1,8 +1,15 @@
 # 版本记录（Changelog）
 
-记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.30 开发版（versionCode 64）**。
+记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.31 开发版（versionCode 65）**。
 
 当前任务与验收证据见 [开发进度与交接](PROGRESS.md)。下文记录各版实现，历史状态以对应版本为准。
+
+## 1.9.31 开发版
+
+- **问题**：真机点麦克风提示「语音认证失败」，但全屋页仍显示 13/16 已连接、天气与室温正常。原因：设备上的 access_token 已过期（30 分钟），App 用 refresh_token 刷新时 HA 返回 400（refresh_token 绑定的 client_id 与 App 的 `http://orbit.local/` 不一致 / 已被撤销），`freshToken()` 失败后静默保留旧令牌；已建立的状态 WebSocket 不会重新认证所以仍在线，而语音每次新开 WebSocket，`auth_invalid` 映射为「语音认证失败」。
+- **修复**：`HassRepository.freshToken()` 在刷新被拒（`r.code == 401`）时立即把连接状态置为 `AUTH_FAILED`（「令牌无效」），提示重新登录；`VoiceController` 收到「语音认证失败」时调用 `repo.refreshStates()` 用 REST 复核令牌，失效即切「令牌无效」。
+- 现场处理：用 App 相同的 `client_id = http://orbit.local/` 重新登录 HA 并经设备本机配置接口写回 token，表盘 7 页与绑定不变；点麦克风恢复「正在聆听」。
+- 本地离线编译通过，APK `release-output/Orbit-1.9.31.apk`，真机 1.9.31/65 验证通过（[35-voice-listening.png](screenshots/35-voice-listening.png)）。详见 [验收单](DEVICE-1.9.31.md)。
 
 ## 1.9.30 开发版
 

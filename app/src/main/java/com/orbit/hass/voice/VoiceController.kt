@@ -186,7 +186,11 @@ class VoiceController(
                     }
                 } else timer(4200) { session?.resumeAfterAnswer() }
             }
-            is Signal.Problem -> problem(signal.text, signal.retry)
+            is Signal.Problem -> {
+                // 语音新开 WebSocket 认证失败时，顺手用 REST 复核一次令牌；失效则切到「令牌无效」提示重新登录
+                if (signal.text == "语音认证失败") repo.refreshStates()
+                problem(signal.text, signal.retry)
+            }
         }
     }
 
