@@ -740,7 +740,8 @@ class DialPagerView @JvmOverloads constructor(
         cy = h / 2f
 
         drawBackground(canvas, w, h)
-        drawTicks(canvas)
+        // 全屋页是全屏设备环：不画整屏 60 根背景刻度，避免环外一圈刻度与旋转环抢视觉
+        if (standby || PageSlide.first(offset) != 0) drawTicks(canvas)
 
         val states = repo.states.value
         val b = repo.bindings.value
@@ -1534,9 +1535,10 @@ class DialPagerView @JvmOverloads constructor(
             offset == pageIndex.toFloat() && animator == null) invalidate()
     }
 
-    private fun homeHcy(): Float = cy + dm(12f)
-    private fun homeRMid(): Float = dm(250f)
-    private fun homeBandW(): Float = dm(86f)
+    // 1.9.27 全屏环：直径 708 逻辑（89% 屏宽），底缘 748 让出物理麦克风图标（y 752 起）
+    private fun homeHcy(): Float = cy - dm(6f)
+    private fun homeRMid(): Float = dm(304f)
+    private fun homeBandW(): Float = dm(100f)
     private fun homeRIn(): Float = homeRMid() - homeBandW() / 2f
     private fun homeROut(): Float = homeRMid() + homeBandW() / 2f
 
@@ -1663,7 +1665,7 @@ class DialPagerView @JvmOverloads constructor(
             val px = cx + rMid * cos(a).toFloat()
             val py = hcy + rMid * sin(a).toFloat()
             val d = hypot(x - px, y - py)
-            if (d <= dm(42f) && d < bestD) {
+            if (d <= dm(48f) && d < bestD) {
                 bestD = d
                 best = i
             }
@@ -1822,7 +1824,7 @@ class DialPagerView @JvmOverloads constructor(
         homeBeamCache[color]?.let { return it }
         val hcy = homeHcy()
         val topY = hcy - homeRIn() - dm(8f)
-        val botY = hcy - dm(75f)
+        val botY = hcy - dm(88f)
         val g = LinearGradient(
             0f, topY, 0f, botY,
             intArrayOf(argb(0.17f, color), 0x00000000), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
@@ -2021,7 +2023,7 @@ class DialPagerView @JvmOverloads constructor(
             setText(dm(16f), C.TEXT2, 0.04f)
             drawCentered(canvas, "在网页添加房间页后自动汇总", cx, cy + dm(18f), dm(250f))
             drawHomeLibrary(canvas, 96f, collect, out)
-            if (collect) out.add(Hit("homeCenter", cx, cy, dm(146f), dm(146f)) { onHomeCenterTap() })
+            if (collect) out.add(Hit("homeCenter", cx, cy, dm(160f), dm(160f)) { onHomeCenterTap() })
             return
         }
         if (homeCacheU != u) {
@@ -2073,19 +2075,7 @@ class DialPagerView @JvmOverloads constructor(
         stroke.color = argb(0.08f, 0xFFFFFFFF.toInt())
         canvas.drawCircle(cx, hcy, rIn, stroke)
 
-        // 随环转动的细刻度：静止很淡，转动时亮起
-        val tickA = 0.06f + 0.50f * speed
-        stroke.strokeWidth = dm(1.8f)
-        stroke.color = argb(tickA, 0xFFBEE4F0.toInt())
-        for (i in 0 until n) {
-            val a = Math.toRadians((-90f + (i + 0.5f) * step + homeRot).toDouble())
-            val c = cos(a).toFloat()
-            val s = sin(a).toFloat()
-            canvas.drawLine(
-                cx + (rOut - dm(15f)) * c, hcy + (rOut - dm(15f)) * s,
-                cx + (rOut - dm(4f)) * c, hcy + (rOut - dm(4f)) * s, stroke
-            )
-        }
+        // 1.9.27 简化刻度：不再画随环转动的设备细刻度（圆点本身就是刻度），只保留速度流光弧
         // 速度流光：转动时贴着环外缘绕行的三段浅青弧
         if (speed > 0.03f) {
             val sr = rOut + dm(4f)
@@ -2129,7 +2119,7 @@ class DialPagerView @JvmOverloads constructor(
 
         // 2) 设备圆点：远小近大 + 离焦点越远越暗；选中项最后画、盖在最上层
         val chord = 2f * rMid * sin(Math.toRadians(step / 2.0)).toFloat()
-        val baseDotR = min(dm(32f), (chord / 2f - dm(3f)).coerceAtLeast(dm(14f)))
+        val baseDotR = min(dm(36f), (chord / 2f - dm(4f)).coerceAtLeast(dm(14f)))
         for (pass in 0..1) {
             for (i in 0 until n) {
                 val isPick = pick == i
@@ -2162,23 +2152,23 @@ class DialPagerView @JvmOverloads constructor(
 
             // 中心类型色染色（缓慢呼吸）
             fill.style = Paint.Style.FILL
-            fill.shader = homeGlazeShader(homeCenterGlowCache, glowCol, dm(240f), floatArrayOf(1f, 0.25f, 0f))
+            fill.shader = homeGlazeShader(homeCenterGlowCache, glowCol, dm(290f), floatArrayOf(1f, 0.25f, 0f))
             fill.alpha = ((if (on) 0.20f else 0.12f) * pulse * 255f).toInt().coerceIn(0, 255)
             canvas.save()
-            canvas.translate(cx, hcy - dm(56f))
-            canvas.drawCircle(0f, 0f, dm(240f), fill)
+            canvas.translate(cx, hcy - dm(64f))
+            canvas.drawCircle(0f, 0f, dm(290f), fill)
             canvas.restore()
             fill.alpha = 255
             fill.shader = null
 
             // 顶部选中圆点向中心图标打下的一束柔光
             val bTop = hcy - rIn - dm(8f)
-            val bBot = hcy - dm(75f)
+            val bBot = hcy - dm(88f)
             path.reset()
-            path.moveTo(cx - dm(96f), bTop)
-            path.lineTo(cx + dm(96f), bTop)
-            path.lineTo(cx + dm(42f), bBot)
-            path.lineTo(cx - dm(42f), bBot)
+            path.moveTo(cx - dm(112f), bTop)
+            path.lineTo(cx + dm(112f), bTop)
+            path.lineTo(cx + dm(48f), bBot)
+            path.lineTo(cx - dm(48f), bBot)
             path.close()
             fill.shader = homeBeamShader(glowCol)
             fill.alpha = (pulse * 255f).toInt().coerceIn(0, 255)
@@ -2187,12 +2177,12 @@ class DialPagerView @JvmOverloads constructor(
             fill.shader = null
 
             // 图标 + 光晕
-            val iconY = hcy - dm(110f)
-            fill.shader = homeGlazeShader(homeIconGlowCache, glowCol, dm(96f), floatArrayOf(1f, 0.35f, 0f))
+            val iconY = hcy - dm(122f)
+            fill.shader = homeGlazeShader(homeIconGlowCache, glowCol, dm(110f), floatArrayOf(1f, 0.35f, 0f))
             fill.alpha = (pulse * 0.55f * 255f).toInt().coerceIn(0, 255)
             canvas.save()
             canvas.translate(cx, iconY)
-            canvas.drawCircle(0f, 0f, dm(96f), fill)
+            canvas.drawCircle(0f, 0f, dm(110f), fill)
             canvas.restore()
             fill.alpha = 255
             fill.shader = null
@@ -2201,19 +2191,19 @@ class DialPagerView @JvmOverloads constructor(
                 cell.online -> 0xFFE6EEF6.toInt()
                 else -> 0xFF7C8A9A.toInt()
             }
-            drawHomeGlyph(canvas, cell, cx, iconY, dm(68f), glyphCol)
+            drawHomeGlyph(canvas, cell, cx, iconY, dm(78f), glyphCol)
 
             // 设备名：纯白加粗
             val len = cell.name.length
             val fs = when {
-                len <= 3 -> 54f
-                len == 4 -> 48f
-                len <= 6 -> 40f
-                else -> 32f
+                len <= 3 -> 62f
+                len == 4 -> 54f
+                len <= 6 -> 46f
+                else -> 38f
             }
             setText(dm(fs), 0xFFFFFFFF.toInt(), 0.02f, 2)
             val fm = textPaint.fontMetrics
-            drawCentered(canvas, cell.name, cx, hcy - dm(18f) - (fm.ascent + fm.descent) / 2f, dm(310f))
+            drawCentered(canvas, cell.name, cx, hcy - dm(26f) - (fm.ascent + fm.descent) / 2f, dm(340f))
 
             // 状态胶囊：已开用类型色（带柔光边），已关灰，离线更暗
             val stText = when {
@@ -2226,11 +2216,11 @@ class DialPagerView @JvmOverloads constructor(
                 cell.online -> 0xFF9FB1C4.toInt()
                 else -> 0xFF7C8A9A.toInt()
             }
-            setText(dm(24f), stCol, 0.03f, 1)
+            setText(dm(28f), stCol, 0.03f, 1)
             val tw = textPaint.measureText(stText)
-            val cw = tw + dm(46f)
-            val ch = dm(40f)
-            val cyC = hcy + dm(34f)
+            val cw = tw + dm(54f)
+            val ch = dm(46f)
+            val cyC = hcy + dm(44f)
             homeRect.set(cx - cw / 2f, cyC - ch / 2f, cx + cw / 2f, cyC + ch / 2f)
             fill.style = Paint.Style.FILL
             fill.shader = null
@@ -2239,43 +2229,43 @@ class DialPagerView @JvmOverloads constructor(
             stroke.style = Paint.Style.STROKE
             stroke.shader = null
             if (on) {
-                stroke.strokeWidth = dm(5f)
+                stroke.strokeWidth = dm(6f)
                 stroke.color = argb(0.14f * pulse, cell.color)
                 canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
             }
-            stroke.strokeWidth = dm(1.4f)
+            stroke.strokeWidth = dm(1.6f)
             stroke.color = if (on) argb(0.62f, cell.color) else 0x1FFFFFFF
             canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
             fill.color = stCol
-            canvas.drawCircle(homeRect.left + dm(20f), cyC, dm(4.2f), fill)
+            canvas.drawCircle(homeRect.left + dm(24f), cyC, dm(5f), fill)
             textPaint.textAlign = Paint.Align.LEFT
             val stFm = textPaint.fontMetrics
-            canvas.drawText(stText, homeRect.left + dm(32f), cyC - (stFm.ascent + stFm.descent) / 2f, textPaint)
+            canvas.drawText(stText, homeRect.left + dm(38f), cyC - (stFm.ascent + stFm.descent) / 2f, textPaint)
             textPaint.textAlign = Paint.Align.CENTER
 
-            setText(dm(18.5f), 0xFF8296AC.toInt(), 0.03f)
-            drawCentered(canvas, "点中间 · 打开控制", cx, hcy + dm(90f), dm(280f))
+            setText(dm(21f), 0xFF8296AC.toInt(), 0.03f)
+            drawCentered(canvas, "点中间 · 打开控制", cx, hcy + dm(110f), dm(300f))
         } else {
             val online = cells.count { it.online }
             val big = online.toString()
             val bigSize = when (big.length) {
-                1, 2 -> dm(132f)
-                3 -> dm(100f)
-                else -> dm(74f)
+                1, 2 -> dm(168f)
+                3 -> dm(124f)
+                else -> dm(90f)
             }
             setText(bigSize, C.TEXT, 0.01f, 3)
             val fm = textPaint.fontMetrics
-            drawCentered(canvas, big, cx, hcy - dm(26f) - (fm.ascent + fm.descent) / 2f, dm(320f))
-            setText(dm(28f), 0xFF9FB1C4.toInt(), 0.08f)
+            drawCentered(canvas, big, cx, hcy - dm(34f) - (fm.ascent + fm.descent) / 2f, dm(360f))
+            setText(dm(34f), 0xFF9FB1C4.toInt(), 0.08f)
             val fm2 = textPaint.fontMetrics
-            drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(80f) - (fm2.ascent + fm2.descent) / 2f, dm(320f))
-            setText(dm(19f), 0xFF6F7D8C.toInt(), 0.04f)
-            drawCentered(canvas, "转一下圆环选设备", cx, hcy + dm(126f), dm(280f))
+            drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(92f) - (fm2.ascent + fm2.descent) / 2f, dm(380f))
+            setText(dm(23f), 0xFF6F7D8C.toInt(), 0.04f)
+            drawCentered(canvas, "转一下圆环选设备", cx, hcy + dm(146f), dm(300f))
         }
 
         // 4) 热区：中心（打开控制 / 设备库）、环外空白（取消选中）
         if (collect) {
-            out.add(Hit("homeCenter", cx, hcy, dm(140f), dm(140f)) { onHomeCenterTap() })
+            out.add(Hit("homeCenter", cx, hcy, dm(164f), dm(164f)) { onHomeCenterTap() })
             out.add(Hit("homeBg", cx, cy, dm(400f), dm(400f)) { dismissHomePick() })
         }
 
@@ -4187,7 +4177,8 @@ class DialPagerView @JvmOverloads constructor(
         val padH = dm(16.8f)
         val h = dm(31f)
         val totalW = padH * 2 + dot + gap + tw
-        val chipY = cy - dm(308.8f)
+        // 全屏设备环占满屏幕：全屋页状态胶囊收进环内顶部，其它页仍贴屏幕顶部
+        val chipY = if (page == 0) homeHcy() - homeRIn() + dm(44f) else cy - dm(308.8f)
         val rect = RectF(cx - totalW / 2f, chipY - h / 2f, cx + totalW / 2f, chipY + h / 2f)
 
         fill.shader = null
@@ -4214,7 +4205,8 @@ class DialPagerView @JvmOverloads constructor(
     }
 
     private fun drawDots(canvas: Canvas, collect: Boolean, out: MutableList<Hit>) {
-        val y = cy + dm(334f)
+        // 全屋页环占满屏幕：页点收进环内底部，避免压在环带与设备圆点上
+        val y = if (page == 0) homeHcy() + homeRIn() - dm(36f) else cy + dm(334f)
         val scale = min(1f, 280f / (pageCount * 15.2f + 14.4f))
         val h = dm(7.2f) * scale
         val onW = dm(21.6f) * scale
