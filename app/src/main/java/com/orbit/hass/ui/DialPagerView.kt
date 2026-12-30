@@ -196,6 +196,7 @@ class DialPagerView @JvmOverloads constructor(
         cancelHomeSpin()
         homeDrag = null
         homePickIdx = null
+        resetHomeCard()
         handler.removeCallbacks(homePulse)
     }
 
@@ -285,6 +286,7 @@ class DialPagerView @JvmOverloads constructor(
             cancelHomeSpin()
             homeDrag = null
             homePickIdx = null
+            resetHomeCard()
             handler.removeCallbacks(homePulse)
             collapseLightsImmediate()
             vacProgramsOpen = false
@@ -337,6 +339,7 @@ class DialPagerView @JvmOverloads constructor(
         cancelHomeSpin()
         homeDrag = null
         homePickIdx = null
+        resetHomeCard()
         handler.removeCallbacks(homePulse)
         collapseLightsImmediate()
         setPage(startIndex, false)
@@ -442,6 +445,13 @@ class DialPagerView @JvmOverloads constructor(
         return null
     }
 
+    /** 热区命中优先级：0 具体控件，1 卡片整块，2 背景/取消选中；同级按离中心最近 */
+    private fun hitPriority(key: String): Int = when (key) {
+        "hub", "backdrop", "homeBg", "homeDismiss" -> 2
+        "homeCardBlank" -> 1
+        else -> 0
+    }
+
     private fun sameTarget() = deviceFor(pressedKey) == pressedId &&
         (pressedId == null || pressedState == repo.states.value[pressedId]?.state)
 
@@ -465,6 +475,7 @@ class DialPagerView @JvmOverloads constructor(
         cancelHomeSpin()
         homeDrag = null
         homePickIdx = null
+        resetHomeCard()
         handler.removeCallbacks(homePulse)
         resetTouch()
         super.onDetachedFromWindow()
@@ -487,9 +498,9 @@ class DialPagerView @JvmOverloads constructor(
                 downX = event.x
                 downY = event.y
                 downInCircle = hypot(event.x - cx, event.y - cy) <= dm(165f)
-                // homeBg 是大范围取消选中热区（圆心 cy），必须让位给中心圆 homeCenter（圆心 hcy）和圆点
+                // 命中优先级：具体控件 > 卡片整块 > 背景/取消选中；同级按离中心最近
                 val hit = hits.filter { it.contains(event.x, event.y, 1.08f) }
-                    .minByOrNull { if (it.key == "hub" || it.key == "backdrop" || it.key == "homeBg") Float.MAX_VALUE else hypot(event.x - it.centerX, event.y - it.centerY) }
+                    .minByOrNull { hitPriority(it.key) * 1_000_000f + hypot(event.x - it.centerX, event.y - it.centerY) }
                 downHit = hit
                 pressedKey = hit?.key
                 pressedId = deviceFor(pressedKey)
@@ -508,11 +519,38 @@ class DialPagerView @JvmOverloads constructor(
                     if (rr >= homeRIn() - dm(16f) && rr <= homeROut() + dm(18f)) {
                         val ang = Math.toDegrees(Math.atan2((event.y - hcy).toDouble(), (event.x - cx).toDouble())).toFloat()
                         cancelHomeSpin()
+                        hideHomeCardNow()
                         homeDrag = HomeDrag(ang, event.x, event.y, SystemClock.uptimeMillis(), homeDotAt(event.x, event.y))
+                    } else if (hit?.key == "homeCardSlider" && homeCardAnim > 0.55f) {
+                        // 灯卡片亮度滑条：按住即开始调光，拖动时实时预览（节流发服务）
+                        val cell = homePickedCell()
+                        val cst = cell?.let { repo.states.value[it.id] }
+                        if (cell != null && cst != null && homeCardHasSlider(cell, cst)) {
+                            endPress()
+                            drag = null
+                            downHit = null
+                            pressedKey = null
+                            homeSliderActive = true
+                            homeSliderId = cell.id
+                            homeSliderLastAt = 0L
+                            homeSliderLastPct = -1
+                            setHomeSlider(event.x, false)
+                        }
                     }
                 }
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (homeSliderActive && page == 0) {
+                    if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                        setHomeSlider(event.x, true)
+                        return true
+                    }
+                    setHomeSlider(event.x, false)
+                    homeSliderActive = false
+                    homeSliderId = null
+                    invalidate()
+                    return true
+                }
                 val hd = homeDrag
                 if (hd != null && page == 0) {
                     if (event.actionMasked == MotionEvent.ACTION_MOVE) {
@@ -558,6 +596,7 @@ class DialPagerView @JvmOverloads constructor(
                             val idx = hd.downIndex
                             homeDrag = null
                             if (idx != null && sameTarget()) focusHomeCell(idx)
+                            else if (homePickIdx != null) homeSettleAt = SystemClock.uptimeMillis() + 120L
                             resetTouch()
                             invalidate()
                             return true
@@ -604,6 +643,8 @@ class DialPagerView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (animator == null && offset != pageIndex.toFloat()) setPage(pageIndex)
+                homeSliderActive = false
+                homeSliderId = null
                 resetTouch()
             }
         }
@@ -1588,9 +1629,12 @@ class DialPagerView @JvmOverloads constructor(
         val from = homeRot
         val dist = abs(target - from)
         cancelHomeSpin()
+        hideHomeCardNow()
         homePickIdx = homeFocusIndex(target, n)
         if (dist < 0.01f) {
             homeRot = target
+            homeSettleAt = SystemClock.uptimeMillis() + 270L
+            homeCardAutoHidden = false
             invalidate()
             return
         }
@@ -1611,6 +1655,8 @@ class DialPagerView @JvmOverloads constructor(
                     homeSpin = null
                     homeRot = target
                     homePickIdx = homeFocusIndex(target, n)
+                    homeSettleAt = SystemClock.uptimeMillis() + 270L
+                    homeCardAutoHidden = false
                     invalidate()
                 }
             }
@@ -1640,6 +1686,7 @@ class DialPagerView @JvmOverloads constructor(
     private fun dismissHomePick() {
         if (homePickIdx != null) {
             homePickIdx = null
+            resetHomeCard()
             handler.removeCallbacks(homePulse)
             invalidate()
         }
@@ -1988,6 +2035,548 @@ class DialPagerView @JvmOverloads constructor(
         stroke.style = Paint.Style.STROKE
     }
 
+    // ---------------- 全屋快捷开关卡（1.9.29）：停稳后弹出，按设备类型给开关/亮度/温度/窗帘/查看
+    private data class HomeCardLayout(val x: Float, val y: Float, val w: Float, val h: Float)
+
+    private var homeCardAnim = 0f          // 0 收起 .. 1 完全弹出（弹出时带回弹 overshoot）
+    private var homeCardTarget = 0
+    private var homeCardT0 = 0L
+    private var homeCardFrom = 0f
+    private var homeSettleAt = 0L          // 停稳后弹出时刻（uptimeMillis）
+    private var homeCardAutoHidden = false
+    private var homeLastAct = 0L           // 最近一次与卡片交互，用于 9 秒自动收起
+    private var homeCardBusy = false
+
+    private var homeKnobKey: String? = null
+    private var homeKnob = 0f
+    private var homeKnobTarget = 0f
+    private var homeKnobLast = 0L
+    private var homeKnobBusy = false
+
+    // 乐观状态：点下去立刻变，等 HA 回来再对齐（过期自动失效）
+    private var homePowerId: String? = null
+    private var homePowerOn = false
+    private var homePowerAt = 0L
+    private var homeBrightId: String? = null
+    private var homeBrightPct = 0
+    private var homeBrightAt = 0L
+    private var homeTempId: String? = null
+    private var homeTempVal = 0.0
+    private var homeTempAt = 0L
+
+    private var homeSliderActive = false
+    private var homeSliderId: String? = null
+    private var homeSliderLastAt = 0L
+    private var homeSliderLastPct = -1
+
+    private var homeCardBgKey = -1f
+    private var homeCardBg: LinearGradient? = null
+    private var homeCardGloss: LinearGradient? = null
+
+    private fun hideHomeCardNow() {
+        homeCardTarget = 0
+        homeCardAnim = 0f
+        homeCardFrom = 0f
+        homeSettleAt = 0L
+        homeCardAutoHidden = false
+        homeCardBusy = false
+        homeKnobBusy = false
+        homeSliderActive = false
+    }
+
+    private fun resetHomeCard() {
+        hideHomeCardNow()
+        homeKnobKey = null
+        homeKnob = 0f
+        homeKnobTarget = 0f
+        homeKnobBusy = false
+        homePowerId = null
+        homeBrightId = null
+        homeBrightPct = 0
+        homeBrightAt = 0L
+        homeTempId = null
+        homeTempVal = 0.0
+        homeTempAt = 0L
+        homeSliderLastAt = 0L
+        homeSliderLastPct = -1
+    }
+
+    /** 点卡片/操作控件：重置 9 秒自动收起计时 */
+    private fun touchHomeCard() {
+        homeLastAct = SystemClock.uptimeMillis()
+        homeCardAutoHidden = false
+        invalidate()
+    }
+
+    private fun homePickedCell(): HomeCell? {
+        val idx = homePickIdx ?: return null
+        return homeModelCache?.cells?.getOrNull(idx)
+    }
+
+    private fun homeCardHasSlider(cell: HomeCell, st: HassState?): Boolean {
+        if (!cell.online || cell.special != 0 || st == null || st.domain != "light") return false
+        return DeviceCatalog.dimmable(st) || st.attrNumber("brightness") != null
+    }
+
+    private fun isHomeCover(cell: HomeCell, st: HassState?): Boolean =
+        cell.online && cell.special == 0 && st?.domain == "cover"
+
+    private fun isHomeClimate(cell: HomeCell, st: HassState?): Boolean =
+        cell.online && cell.special == 0 && st?.domain == "climate"
+
+    private fun isHomeStatusCard(cell: HomeCell, st: HassState?): Boolean {
+        if (cell.special != 0) return true
+        if (!cell.online) return false
+        if (st == null) return true
+        return st.domain !in setOf("light", "switch", "input_boolean", "fan", "humidifier", "climate", "cover")
+    }
+
+    private fun homeCardLayout(cell: HomeCell, st: HassState?): HomeCardLayout {
+        val x = cx - dm(172f)
+        val y = homeHcy() - dm(46f)
+        val w = dm(344f)
+        val h = when {
+            !cell.online -> dm(122f)
+            homeCardHasSlider(cell, st) || isHomeClimate(cell, st) -> dm(188f)
+            isHomeCover(cell, st) -> dm(128f)
+            isHomeStatusCard(cell, st) -> dm(122f)
+            else -> dm(116f)
+        }
+        return HomeCardLayout(x, y, w, h)
+    }
+
+    private fun homeShownOn(cell: HomeCell, st: HassState?, now: Long): Boolean {
+        if (!cell.online) return false
+        if (homePowerId == cell.id && now - homePowerAt in 0..1800L) return homePowerOn
+        if (cell.id == homeBrightId && now - homeBrightAt in 0..1500L) return true
+        return cell.active
+    }
+
+    private fun homeShownBrightness(cell: HomeCell, st: HassState?, now: Long): Int {
+        if (cell.id == homeBrightId && now - homeBrightAt in 0..2600L) return homeBrightPct.coerceIn(1, 100)
+        val b = st?.attrNumber("brightness")
+        val pct = if (b != null) ((b / 255.0) * 100.0).roundToInt() else 60
+        return if (pct <= 0) 60 else pct.coerceIn(1, 100)
+    }
+
+    private fun homeShownTemp(cell: HomeCell, st: HassState?, now: Long): Double =
+        if (cell.id == homeTempId && now - homeTempAt in 0..3000L) homeTempVal
+        else st?.attrNumber("temperature") ?: 26.0
+
+    private fun toggleHomePower(cell: HomeCell) {
+        touchHomeCard()
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val st = repo.states.value[cell.id]
+        if (!connected || cell.special != 0 || st == null || !DeviceCatalog.available(st)) {
+            listener?.onToast("设备暂不可用")
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val cur = homeShownOn(cell, st, now)
+        when (st.domain) {
+            "light" -> {
+                homePowerId = cell.id
+                homePowerOn = !cur
+                homePowerAt = now
+                repo.callService("light", if (cur) "turn_off" else "turn_on", cell.id)
+            }
+            "switch", "input_boolean", "fan", "humidifier" -> {
+                homePowerId = cell.id
+                homePowerOn = !cur
+                homePowerAt = now
+                repo.callService(st.domain, if (cur) "turn_off" else "turn_on", cell.id)
+            }
+            "climate" -> {
+                homePowerId = cell.id
+                homePowerOn = !cur
+                homePowerAt = now
+                repo.callService("climate", if (cur) "turn_off" else "turn_on", cell.id)
+            }
+            else -> listener?.onToast("该设备暂不支持快捷开关")
+        }
+        invalidate()
+    }
+
+    private fun homeCoverAction(cell: HomeCell, open: Boolean) {
+        touchHomeCard()
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val st = repo.states.value[cell.id]
+        if (!connected || st == null || !DeviceCatalog.available(st) || st.domain != "cover") {
+            listener?.onToast("设备暂不可用")
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        homePowerId = cell.id
+        homePowerOn = open
+        homePowerAt = now
+        repo.callService("cover", if (open) "open_cover" else "close_cover", cell.id)
+        invalidate()
+    }
+
+    private fun homeTempStep(cell: HomeCell, delta: Double) {
+        touchHomeCard()
+        val connected = repo.connection.value.kind == ConnKind.CONNECTED
+        val st = repo.states.value[cell.id]
+        if (!connected || st == null || !DeviceCatalog.available(st) || st.domain != "climate") {
+            listener?.onToast("设备暂不可用")
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val cur = homeShownTemp(cell, st, now)
+        val step = st.attrNumber("target_temp_step")?.takeIf { it > 0.0 } ?: 1.0
+        val minT = st.attrNumber("min_temp") ?: 16.0
+        val maxT = st.attrNumber("max_temp")?.takeIf { it >= minT } ?: 30.0
+        val raw = (cur + delta).coerceIn(minT, maxT)
+        val snapped = (minT + Math.round((raw - minT) / step) * step).coerceIn(minT, maxT)
+        val value = Math.round(snapped * 10.0) / 10.0
+        if (abs(value - cur) < 0.001) return
+        homeTempId = cell.id
+        homeTempVal = value
+        homeTempAt = now
+        repo.callService("climate", "set_temperature", cell.id, mapOf("temperature" to value))
+        invalidate()
+    }
+
+    /** throttle=true 时按 110ms 节流发服务（拖动中），false 时立刻发（按下/松手） */
+    private fun setHomeSlider(x: Float, throttle: Boolean) {
+        val cell = homePickedCell() ?: return
+        val st = repo.states.value[cell.id] ?: return
+        if (cell.special != 0 || !homeCardHasSlider(cell, st)) return
+        val L = homeCardLayout(cell, st)
+        val tx = L.x + dm(62f)
+        val tw = dm(210f)
+        val pct = (((x - tx) / tw) * 100f).roundToInt().coerceIn(1, 100)
+        val now = SystemClock.uptimeMillis()
+        // 灯当前是关的也算变化：点/拖滑条要能把它点亮
+        val changed = homeBrightId != cell.id || homeBrightPct != pct || st.state != "on"
+        homeBrightId = cell.id
+        homeBrightPct = pct
+        homeBrightAt = now
+        homeLastAct = now
+        homeCardAutoHidden = false
+        if (changed && repo.connection.value.kind == ConnKind.CONNECTED) {
+            val due = !throttle || now - homeSliderLastAt >= 110L
+            if (due && pct != homeSliderLastPct) {
+                homeSliderLastAt = now
+                homeSliderLastPct = pct
+                repo.callService("light", "turn_on", cell.id, mapOf("brightness_pct" to pct))
+            }
+        }
+        invalidate()
+    }
+
+    private fun updateHomeKnob(cell: HomeCell, now: Long, on: Boolean): Float {
+        val target = if (cell.online && on) 1f else 0f
+        if (homeKnobKey != cell.key) {
+            homeKnobKey = cell.key
+            homeKnob = target
+            homeKnobTarget = target
+            homeKnobLast = now
+            homeKnobBusy = false
+            return homeKnob
+        }
+        homeKnobTarget = target
+        val dt = (now - homeKnobLast).coerceIn(1L, 50L) / 1000f
+        homeKnobLast = now
+        homeKnob += (homeKnobTarget - homeKnob) * min(1f, dt * 16f)
+        if (abs(homeKnob - homeKnobTarget) < 0.01f) homeKnob = homeKnobTarget
+        homeKnobBusy = abs(homeKnob - homeKnobTarget) > 0.01f
+        return homeKnob
+    }
+
+    private fun drawHomeCard(canvas: Canvas, cell: HomeCell, st: HassState?, now: Long, on: Boolean) {
+        val L = homeCardLayout(cell, st)
+        val cym = L.y + L.h / 2f
+        val sc = 0.84f + 0.16f * maxOf(0f, homeCardAnim)
+        canvas.save()
+        canvas.translate(cx, cym)
+        canvas.scale(sc, sc)
+        canvas.translate(-cx, -cym)
+
+        // 底影（全屏环无模糊阴影，用两层半透明底影模拟悬浮）
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.alpha = 255
+        fill.color = 0x24000000
+        homeRect.set(L.x - dm(6f), L.y + dm(8f), L.x + L.w + dm(6f), L.y + L.h + dm(16f))
+        canvas.drawRoundRect(homeRect, dm(40f), dm(40f), fill)
+        fill.color = 0x33000000
+        homeRect.set(L.x - dm(2f), L.y + dm(4f), L.x + L.w + dm(2f), L.y + L.h + dm(10f))
+        canvas.drawRoundRect(homeRect, dm(36f), dm(36f), fill)
+
+        // 玻璃底 + 顶部高光（渐变按卡片尺寸/屏幕单位缓存）
+        val bgKey = L.h * 100f + u * 10000f + L.y
+        if (homeCardBgKey != bgKey || homeCardBg == null) {
+            homeCardBgKey = bgKey
+            homeCardBg = LinearGradient(
+                0f, L.y, 0f, L.y + L.h,
+                intArrayOf(0xF024344A.toInt(), 0xF0162334.toInt(), 0xF50C1521.toInt()),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+            homeCardGloss = LinearGradient(
+                0f, L.y, 0f, L.y + L.h * 0.5f,
+                0x15FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP
+            )
+        }
+        val radius = dm(34f)
+        homeRect.set(L.x, L.y, L.x + L.w, L.y + L.h)
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = 0xFF0D1725.toInt()
+        canvas.drawRoundRect(homeRect, radius, radius, fill)
+        fill.shader = homeCardBg
+        canvas.drawRoundRect(homeRect, radius, radius, fill)
+        fill.shader = null
+
+        path.reset()
+        path.addRoundRect(homeRect, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(path)
+        fill.shader = homeCardGloss
+        canvas.drawRect(L.x, L.y, L.x + L.w, L.y + L.h * 0.5f, fill)
+        fill.shader = null
+        canvas.restore()
+
+        // 边框：已开用类型色柔光
+        stroke.style = Paint.Style.STROKE
+        stroke.shader = null
+        stroke.strokeCap = Paint.Cap.BUTT
+        val bw = dm(1.6f)
+        if (on) {
+            stroke.strokeWidth = dm(7f)
+            stroke.color = argb(0.13f, cell.color)
+            homeRect.set(L.x + bw, L.y + bw, L.x + L.w - bw, L.y + L.h - bw)
+            canvas.drawRoundRect(homeRect, radius, radius, stroke)
+        }
+        stroke.strokeWidth = bw
+        stroke.color = if (on) argb(0.55f, cell.color) else 0x22FFFFFF
+        homeRect.set(L.x + bw / 2f, L.y + bw / 2f, L.x + L.w - bw / 2f, L.y + L.h - bw / 2f)
+        canvas.drawRoundRect(homeRect, radius - bw / 2f, radius - bw / 2f, stroke)
+
+        if (!cell.online) {
+            drawHomePowerRow(canvas, L, cell, false, 0f, false)
+            setText(dm(20f), 0xE68296AC.toInt(), 0.03f)
+            val fm = textPaint.fontMetrics
+            drawCentered(canvas, "设备离线 · 无法控制", cx, L.y + dm(94f) - (fm.ascent + fm.descent) / 2f, L.w - dm(40f))
+        } else if (isHomeCover(cell, st)) {
+            drawHomeCoverRow(canvas, L, cell, on)
+        } else if (isHomeStatusCard(cell, st)) {
+            drawHomeStatusCard(canvas, L, cell, st, on)
+        } else {
+            val knob = updateHomeKnob(cell, now, on)
+            drawHomePowerRow(canvas, L, cell, on, knob, true)
+            if (homeCardHasSlider(cell, st)) {
+                drawHomeSlider(canvas, L, cell, st, now, on)
+            } else if (isHomeClimate(cell, st)) {
+                drawHomeClimate(canvas, L, cell, st, now, on)
+            }
+        }
+
+        canvas.restore()
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.alpha = 255
+        stroke.style = Paint.Style.STROKE
+        stroke.shader = null
+        stroke.strokeCap = Paint.Cap.ROUND
+    }
+
+    private fun drawHomePowerRow(canvas: Canvas, L: HomeCardLayout, cell: HomeCell, on: Boolean, knob: Float, enabled: Boolean) {
+        val rowC = if (!enabled) L.y + dm(44f) else if (L.h > dm(150f)) L.y + dm(56f) else L.y + dm(58f)
+        val label = when {
+            !enabled -> "已离线"
+            cell.iconRes == R.drawable.ic_light -> "灯光"
+            cell.iconRes == R.drawable.ic_ac -> if (cell.name.contains("空调")) "空调" else "温控"
+            else -> "开关"
+        }
+        setText(dm(26f), when {
+            !enabled -> 0xFF77879A.toInt()
+            on -> blendWhite(cell.color, 0.55f)
+            else -> 0xFFD7E3F0.toInt()
+        }, 0.02f, 1)
+        textPaint.textAlign = Paint.Align.LEFT
+        val fm = textPaint.fontMetrics
+        canvas.drawText(label, L.x + dm(30f), rowC - (fm.ascent + fm.descent) / 2f, textPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+
+        val tw = dm(108f)
+        val th = dm(58f)
+        val tx = L.x + L.w - dm(30f) - tw
+        val ty = rowC - th / 2f
+        val tr = th / 2f
+        val k = if (enabled) knob.coerceIn(0f, 1f) else 0f
+
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        homeRect.set(tx, ty, tx + tw, ty + th)
+        fill.color = if (enabled && on) argb(0.24f + 0.12f * k, cell.color) else 0x12FFFFFF
+        canvas.drawRoundRect(homeRect, tr, tr, fill)
+
+        stroke.style = Paint.Style.STROKE
+        stroke.shader = null
+        stroke.strokeCap = Paint.Cap.BUTT
+        if (enabled && on) {
+            stroke.strokeWidth = dm(5.5f)
+            stroke.color = argb(0.13f, cell.color)
+            homeRect.set(tx + dm(2f), ty + dm(2f), tx + tw - dm(2f), ty + th - dm(2f))
+            canvas.drawRoundRect(homeRect, tr - dm(2f), tr - dm(2f), stroke)
+        }
+        stroke.strokeWidth = dm(1.5f)
+        stroke.color = if (enabled && on) argb(0.85f, cell.color) else 0x29FFFFFF
+        homeRect.set(tx, ty, tx + tw, ty + th)
+        canvas.drawRoundRect(homeRect, tr, tr, stroke)
+
+        val kx = tx + dm(30f) + (tw - dm(60f)) * k
+        val kr = dm(23f)
+        fill.color = 0x33000000
+        canvas.drawCircle(kx, rowC + dm(2f), kr, fill)
+        fill.color = when {
+            !enabled -> 0x66AAB9CA
+            on -> 0xFFF4FAFF.toInt()
+            else -> 0xFFB7C7D8.toInt()
+        }
+        canvas.drawCircle(kx, rowC, kr, fill)
+        fill.color = 0x3AFFFFFF
+        canvas.drawCircle(kx - kr * 0.25f, rowC - kr * 0.3f, kr * 0.5f, fill)
+    }
+
+    private fun drawHomeSlider(canvas: Canvas, L: HomeCardLayout, cell: HomeCell, st: HassState?, now: Long, on: Boolean) {
+        val ty = L.y + dm(144f)
+        val tx = L.x + dm(62f)
+        val tw = dm(210f)
+        drawHomeGlyph(canvas, cell, L.x + dm(36f), ty, dm(24f), if (on) 0xFFFFE08A.toInt() else 0xFF93A5B9.toInt())
+
+        homeRect.set(tx, ty - dm(5.5f), tx + tw, ty + dm(5.5f))
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = 0x1AFFFFFF
+        canvas.drawRoundRect(homeRect, dm(5.5f), dm(5.5f), fill)
+
+        val pct = homeShownBrightness(cell, st, now)
+        val fw = maxOf(dm(12f), tw * pct / 100f)
+        homeRect.set(tx, ty - dm(5.5f), tx + fw, ty + dm(5.5f))
+        fill.shader = LinearGradient(
+            tx, 0f, tx + tw, 0f,
+            intArrayOf(
+                argb(if (on) 0.55f else 0.25f, cell.color),
+                argb(if (on) 0.95f else 0.45f, if (on) 0xFFFFE08A.toInt() else cell.color)
+            ),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(homeRect, dm(5.5f), dm(5.5f), fill)
+        fill.shader = null
+
+        val kx = tx + tw * pct / 100f
+        val kr = dm(15f)
+        if (on) {
+            fill.color = argb(0.26f, 0xFFFFE08A.toInt())
+            canvas.drawCircle(kx, ty, kr + dm(5f), fill)
+        }
+        fill.color = 0x33000000
+        canvas.drawCircle(kx, ty + dm(1.5f), kr, fill)
+        fill.color = if (on) 0xFFFFF6DC.toInt() else 0xFFB9C7D8.toInt()
+        canvas.drawCircle(kx, ty, kr, fill)
+
+        setText(dm(21f), if (on) 0xFFF5E7B4.toInt() else 0xFFA0B1C4.toInt(), 0.02f, 1)
+        textPaint.textAlign = Paint.Align.RIGHT
+        val fm = textPaint.fontMetrics
+        canvas.drawText("$pct%", L.x + L.w - dm(30f), ty - (fm.ascent + fm.descent) / 2f, textPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+    }
+
+    private fun drawHomeClimate(canvas: Canvas, L: HomeCardLayout, cell: HomeCell, st: HassState?, now: Long, on: Boolean) {
+        val cy2 = L.y + dm(144f)
+        val r = dm(27f)
+        val glyphCol = if (on) 0xFFEAF6FF.toInt() else 0xFFC9D6E4.toInt()
+        for (i in 0 until 2) {
+            val bx = if (i == 0) L.x + dm(62f) else L.x + L.w - dm(62f)
+            fill.style = Paint.Style.FILL
+            fill.shader = null
+            fill.color = 0x10FFFFFF
+            canvas.drawCircle(bx, cy2, r, fill)
+            stroke.style = Paint.Style.STROKE
+            stroke.shader = null
+            stroke.strokeWidth = dm(1.5f)
+            stroke.color = 0x2BFFFFFF
+            canvas.drawCircle(bx, cy2, r, stroke)
+            stroke.strokeWidth = dm(3.2f)
+            stroke.strokeCap = Paint.Cap.ROUND
+            stroke.color = glyphCol
+            val arm = dm(9f)
+            canvas.drawLine(bx - arm, cy2, bx + arm, cy2, stroke)
+            if (i == 1) canvas.drawLine(bx, cy2 - arm, bx, cy2 + arm, stroke)
+        }
+        val temp = homeShownTemp(cell, st, now)
+        setText(dm(38f), if (on) blendWhite(cell.color, 0.6f) else 0xFFE6EEF6.toInt(), 0.01f, 1)
+        val fm = textPaint.fontMetrics
+        drawCentered(canvas, "${fmtTemp(temp)}°C", cx, cy2 - (fm.ascent + fm.descent) / 2f, dm(130f))
+    }
+
+    private fun drawHomeCoverRow(canvas: Canvas, L: HomeCardLayout, cell: HomeCell, on: Boolean) {
+        val bh = dm(60f)
+        val bw = dm(150f)
+        val by = L.y + dm(34f)
+        val cyB = by + bh / 2f
+        for (i in 0 until 2) {
+            val sel = if (i == 0) on else !on
+            val bx = if (i == 0) L.x + dm(22f) else L.x + L.w - dm(22f) - bw
+            homeRect.set(bx, by, bx + bw, by + bh)
+            fill.style = Paint.Style.FILL
+            fill.shader = null
+            fill.color = if (sel) argb(0.24f, cell.color) else 0x0EFFFFFF
+            canvas.drawRoundRect(homeRect, bh / 2f, bh / 2f, fill)
+            stroke.style = Paint.Style.STROKE
+            stroke.shader = null
+            stroke.strokeCap = Paint.Cap.BUTT
+            if (sel) {
+                stroke.strokeWidth = dm(5.5f)
+                stroke.color = argb(0.14f, cell.color)
+                homeRect.set(bx + dm(2f), by + dm(2f), bx + bw - dm(2f), by + bh - dm(2f))
+                canvas.drawRoundRect(homeRect, bh / 2f, bh / 2f, stroke)
+            }
+            stroke.strokeWidth = dm(1.6f)
+            stroke.color = if (sel) argb(0.9f, cell.color) else 0x29FFFFFF
+            homeRect.set(bx, by, bx + bw, by + bh)
+            canvas.drawRoundRect(homeRect, bh / 2f, bh / 2f, stroke)
+            setText(dm(27f), if (sel) 0xFFFFFFFF.toInt() else 0xFFB3C3D5.toInt(), 0.03f, 1)
+            val fm = textPaint.fontMetrics
+            drawCentered(canvas, if (i == 0) "打开" else "关闭", bx + bw / 2f, cyB - (fm.ascent + fm.descent) / 2f, bw - dm(20f))
+        }
+    }
+
+    private fun drawHomeStatusCard(canvas: Canvas, L: HomeCardLayout, cell: HomeCell, st: HassState?, on: Boolean) {
+        val txt = when {
+            cell.special == 1 -> if (on) "正在清扫" else "待机"
+            cell.special == 2 -> if (on) "打印中" else "空闲"
+            st?.domain == "media_player" -> mediaStatus(st)
+            else -> DeviceCatalog.status(st)
+        }
+        setText(dm(32f), if (on) blendWhite(cell.color, 0.45f) else 0xFFE6EEF6.toInt(), 0.01f, 1)
+        textPaint.textAlign = Paint.Align.LEFT
+        val fm = textPaint.fontMetrics
+        val shown = TextUtils.ellipsize(txt, textPaint, dm(190f), TextUtils.TruncateAt.END).toString()
+        canvas.drawText(shown, L.x + dm(30f), L.y + dm(61f) - (fm.ascent + fm.descent) / 2f, textPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+        val bw = dm(102f)
+        val bh = dm(58f)
+        val bx = L.x + L.w - dm(32f) - bw
+        val by = L.y + dm(33f)
+        homeRect.set(bx, by, bx + bw, by + bh)
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = 0x0FFFFFFF
+        canvas.drawRoundRect(homeRect, bh / 2f, bh / 2f, fill)
+        stroke.style = Paint.Style.STROKE
+        stroke.shader = null
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = dm(1.5f)
+        stroke.color = 0x2EFFFFFF
+        canvas.drawRoundRect(homeRect, bh / 2f, bh / 2f, stroke)
+        setText(dm(25f), 0xFFCFE0EF.toInt(), 0.03f, 1)
+        val bf = textPaint.fontMetrics
+        drawCentered(canvas, "查看", bx + bw / 2f, by + bh / 2f - (bf.ascent + bf.descent) / 2f, bw - dm(16f))
+    }
+
     private fun drawHomeLibrary(canvas: Canvas, yOffset: Float, collect: Boolean, out: MutableList<Hit>) {
         val y = cy + dm(yOffset)
         val pressed = pressedKey == "homeLib"
@@ -2053,6 +2642,46 @@ class DialPagerView @JvmOverloads constructor(
             homeDrag?.moved == true -> (abs(homeDrag!!.vel) / 0.9f).coerceIn(0f, 1f)
             homeSpin != null -> 0.62f
             else -> 0f
+        }
+
+        // 优化状态过期清理
+        if (homePowerId != null && now - homePowerAt > 1800L) homePowerId = null
+        if (homeTempId != null && now - homeTempAt > 3000L) homeTempId = null
+        if (homeBrightId != null && !homeSliderActive && now - homeBrightAt > 2600L) homeBrightId = null
+        if (pick == null) {
+            homeCardTarget = 0
+            homeCardAnim = 0f
+            homeCardBusy = false
+            homeKnobBusy = false
+        }
+        // 快捷开关卡状态机：停稳后再等 270ms 弹出（带回弹），拖动/转动立刻收起；9 秒无操作自动收起
+        run {
+            var open = pick != null && homeDrag == null && homeSpin == null &&
+                homeSettleAt > 0L && now >= homeSettleAt && !homeCardAutoHidden
+            if (open && homeCardTarget == 1 && now - homeLastAct > HOME_CARD_AUTO_HIDE) {
+                homeCardAutoHidden = true
+                open = false
+            }
+            val targetCard = if (open) 1 else 0
+            if (targetCard != homeCardTarget) {
+                homeCardTarget = targetCard
+                homeCardFrom = homeCardAnim
+                homeCardT0 = now
+                if (targetCard == 1) homeLastAct = now
+            }
+            if (homeCardTarget == 1) {
+                val p = ((now - homeCardT0) / 300f).coerceIn(0f, 1f)
+                val c1 = 1.70158f
+                val c3 = c1 + 1f
+                val e = 1f + c3 * (p - 1f) * (p - 1f) * (p - 1f) + c1 * (p - 1f) * (p - 1f)
+                homeCardAnim = homeCardFrom + (1f - homeCardFrom) * e
+                homeCardBusy = p < 1f
+            } else {
+                val p = ((now - homeCardT0) / 150f).coerceIn(0f, 1f)
+                homeCardAnim = homeCardFrom * (1f - p * p)
+                homeCardBusy = p < 1f
+            }
+            if (homeCardAnim < 0.002f) homeCardAnim = 0f
         }
 
         // 1) 完整圆环：无分隔线，深色玻璃底带 + 顶部受光 + 内外细边
@@ -2147,12 +2776,14 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
-        // 3) 中心：选中设备显示详情（光晕 + 聚光 + 图标 + 粗体名字 + 状态胶囊）；否则显示在线数
+        // 3) 中心：选中设备显示详情；卡片弹出时图标/名字上移让位，中间显示快捷开关卡
         if (pick != null) {
             val cell = cells[pick]
-            val on = cell.online && cell.active
+            val st = states[cell.id]
+            val on = homeShownOn(cell, st, now)
             val glowCol = if (on) cell.color else 0xFF7DE9DB.toInt()
             val pulse = 0.78f + 0.22f * sin(now / 480.0).toFloat()
+            val e = homeCardAnim.coerceIn(0f, 1f)
 
             // 中心类型色染色（缓慢呼吸）
             fill.style = Paint.Style.FILL
@@ -2180,8 +2811,9 @@ class DialPagerView @JvmOverloads constructor(
             fill.alpha = 255
             fill.shader = null
 
-            // 图标 + 光晕
-            val iconY = hcy - dm(122f)
+            // 图标 + 光晕（卡片弹出时上移并缩小，给卡片让位）
+            val iconY = hcy - dm(122f) - dm(32f) * e
+            val iconSize = dm(78f - 12f * e)
             fill.shader = homeGlazeShader(homeIconGlowCache, glowCol, dm(110f), floatArrayOf(1f, 0.35f, 0f))
             fill.alpha = (pulse * 0.55f * 255f).toInt().coerceIn(0, 255)
             canvas.save()
@@ -2195,60 +2827,76 @@ class DialPagerView @JvmOverloads constructor(
                 cell.online -> 0xFFE6EEF6.toInt()
                 else -> 0xFF7C8A9A.toInt()
             }
-            drawHomeGlyph(canvas, cell, cx, iconY, dm(78f), glyphCol)
+            drawHomeGlyph(canvas, cell, cx, iconY, iconSize, glyphCol)
 
-            // 设备名：纯白加粗
+            // 设备名：纯白加粗（卡片弹出时上移并略微缩小）
             val len = cell.name.length
-            val fs = when {
+            val fs = (when {
                 len <= 3 -> 62f
                 len == 4 -> 54f
                 len <= 6 -> 46f
                 else -> 38f
-            }
+            }) * (1f - 0.12f * e)
             setText(dm(fs), 0xFFFFFFFF.toInt(), 0.02f, 2)
             val fm = textPaint.fontMetrics
-            drawCentered(canvas, cell.name, cx, hcy - dm(26f) - (fm.ascent + fm.descent) / 2f, dm(340f))
+            val nameCy = hcy - dm(34f) - dm(56f) * e
+            drawCentered(canvas, cell.name, cx, nameCy - (fm.ascent + fm.descent) / 2f, dm(340f))
 
-            // 状态胶囊：已开用类型色（带柔光边），已关灰，离线更暗
-            val stText = when {
-                on -> "已打开"
-                cell.online -> "已关闭"
-                else -> "离线"
-            }
-            val stCol = when {
-                on -> cell.color
-                cell.online -> 0xFF9FB1C4.toInt()
-                else -> 0xFF7C8A9A.toInt()
-            }
-            setText(dm(28f), stCol, 0.03f, 1)
-            val tw = textPaint.measureText(stText)
-            val cw = tw + dm(54f)
-            val ch = dm(46f)
-            val cyC = hcy + dm(44f)
-            homeRect.set(cx - cw / 2f, cyC - ch / 2f, cx + cw / 2f, cyC + ch / 2f)
-            fill.style = Paint.Style.FILL
-            fill.shader = null
-            fill.color = if (on) argb(0.16f, cell.color) else 0x0DFFFFFF
-            canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, fill)
-            stroke.style = Paint.Style.STROKE
-            stroke.shader = null
-            if (on) {
-                stroke.strokeWidth = dm(6f)
-                stroke.color = argb(0.14f * pulse, cell.color)
+            // 收起态：状态胶囊 + 提示（卡片弹出时淡出）
+            val fa = (1f - e * 1.7f).coerceIn(0f, 1f)
+            if (fa > 0.01f) {
+                val stText = when {
+                    on -> "已打开"
+                    cell.online -> "已关闭"
+                    else -> "离线"
+                }
+                val stCol = when {
+                    on -> cell.color
+                    cell.online -> 0xFF9FB1C4.toInt()
+                    else -> 0xFF7C8A9A.toInt()
+                }
+                setText(dm(28f), argb(fa, stCol), 0.03f, 1)
+                val tw = textPaint.measureText(stText)
+                val cw = tw + dm(54f)
+                val ch = dm(46f)
+                val cyC = hcy + dm(44f)
+                homeRect.set(cx - cw / 2f, cyC - ch / 2f, cx + cw / 2f, cyC + ch / 2f)
+                fill.style = Paint.Style.FILL
+                fill.shader = null
+                fill.color = if (on) argb(0.16f * fa, cell.color) else argb(0.05f * fa, 0xFFFFFFFF.toInt())
+                canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, fill)
+                stroke.style = Paint.Style.STROKE
+                stroke.shader = null
+                if (on) {
+                    stroke.strokeWidth = dm(6f)
+                    stroke.color = argb(0.14f * pulse * fa, cell.color)
+                    canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
+                }
+                stroke.strokeWidth = dm(1.6f)
+                stroke.color = if (on) argb(0.62f * fa, cell.color) else argb(0.12f * fa, 0xFFFFFFFF.toInt())
                 canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
-            }
-            stroke.strokeWidth = dm(1.6f)
-            stroke.color = if (on) argb(0.62f, cell.color) else 0x1FFFFFFF
-            canvas.drawRoundRect(homeRect, ch / 2f, ch / 2f, stroke)
-            fill.color = stCol
-            canvas.drawCircle(homeRect.left + dm(24f), cyC, dm(5f), fill)
-            textPaint.textAlign = Paint.Align.LEFT
-            val stFm = textPaint.fontMetrics
-            canvas.drawText(stText, homeRect.left + dm(38f), cyC - (stFm.ascent + stFm.descent) / 2f, textPaint)
-            textPaint.textAlign = Paint.Align.CENTER
+                fill.color = argb(fa, stCol)
+                canvas.drawCircle(homeRect.left + dm(24f), cyC, dm(5f), fill)
+                textPaint.textAlign = Paint.Align.LEFT
+                val stFm = textPaint.fontMetrics
+                canvas.drawText(stText, homeRect.left + dm(38f), cyC - (stFm.ascent + stFm.descent) / 2f, textPaint)
+                textPaint.textAlign = Paint.Align.CENTER
 
-            setText(dm(21f), 0xFF8296AC.toInt(), 0.03f)
-            drawCentered(canvas, "点中间 · 打开控制", cx, hcy + dm(110f), dm(300f))
+            }
+
+            // 快捷开关卡（停稳后弹出）
+            if (homeCardAnim > 0.01f) {
+                drawHomeCard(canvas, cell, st, now, on)
+                val L = homeCardLayout(cell, st)
+                val ha = ((homeCardAnim - 0.5f) * 2f).coerceIn(0f, 1f)
+                if (ha > 0.01f) {
+                    setText(dm(18f), argb(0.92f * ha, 0xFF8094AA.toInt()), 0.02f)
+                    val hf = textPaint.fontMetrics
+                    drawCentered(canvas, "轻触名称进入控制页", cx, L.y + L.h + dm(24f) - (hf.ascent + hf.descent) / 2f, dm(320f))
+                }
+            } else {
+                homeKnobBusy = false
+            }
         } else {
             val online = cells.count { it.online }
             val big = online.toString()
@@ -2264,20 +2912,85 @@ class DialPagerView @JvmOverloads constructor(
             val fm2 = textPaint.fontMetrics
             drawCentered(canvas, "在线 · 共 ${cells.size} 台", cx, hcy + dm(92f) - (fm2.ascent + fm2.descent) / 2f, dm(380f))
             setText(dm(23f), 0xFF6F7D8C.toInt(), 0.04f)
-            drawCentered(canvas, "转一下圆环选设备", cx, hcy + dm(146f), dm(300f))
+            drawCentered(canvas, "旋转圆环选择设备", cx, hcy + dm(146f), dm(300f))
         }
 
-        // 4) 热区：中心（打开控制 / 设备库）、环外空白（取消选中）
+        // 4) 热区：卡片控件 > 卡片整块 > 环内空白取消选中；未选中时点中心进设备库
         if (collect) {
-            out.add(Hit("homeCenter", cx, hcy, dm(164f), dm(164f)) { onHomeCenterTap() })
-            out.add(Hit("homeBg", cx, cy, dm(400f), dm(400f)) { dismissHomePick() })
+            if (pick == null) {
+                out.add(Hit("homeCenter", cx, hcy, dm(168f), dm(168f)) { onHomeCenterTap() })
+            } else {
+                val cell = cells[pick]
+                val cst = states[cell.id]
+                val ckey = cell.key
+                out.add(Hit("homeBg", cx, hcy, dm(262f), dm(262f)) { dismissHomePick() })
+                val goDetail: () -> Unit = {
+                    val cur = homePickedCell()
+                    if (cur != null && cur.key == ckey) onHomeCellTap(cur)
+                }
+                if (homeCardAnim > 0.55f) {
+                    val L = homeCardLayout(cell, cst)
+                    out.add(Hit("homeCardBlank", L.x + L.w / 2f, L.y + L.h / 2f, L.w / 2f, L.h / 2f) { touchHomeCard() })
+                    if (!cell.online) {
+                        // 离线：只有卡片整块热区（点一下只重置计时）
+                    } else if (isHomeCover(cell, cst)) {
+                        val bh = dm(60f)
+                        val bw = dm(150f)
+                        val by = L.y + dm(34f)
+                        out.add(Hit("homeCardOpen", L.x + dm(22f) + bw / 2f, by + bh / 2f, bw / 2f, bh / 2f) {
+                            val cur = homePickedCell()
+                            if (cur != null && cur.key == ckey) homeCoverAction(cur, true)
+                        })
+                        out.add(Hit("homeCardClose", L.x + L.w - dm(22f) - bw / 2f, by + bh / 2f, bw / 2f, bh / 2f) {
+                            val cur = homePickedCell()
+                            if (cur != null && cur.key == ckey) homeCoverAction(cur, false)
+                        })
+                    } else if (isHomeStatusCard(cell, cst)) {
+                        out.add(Hit("homeCardView", L.x + L.w - dm(32f) - dm(51f), L.y + dm(33f) + dm(29f), dm(51f), dm(29f)) { goDetail() })
+                    } else {
+                        val rowC = if (L.h > dm(150f)) L.y + dm(56f) else L.y + dm(58f)
+                        out.add(Hit("homeCardPower", cx, rowC, dm(156f), dm(44f)) {
+                            val cur = homePickedCell()
+                            if (cur != null && cur.key == ckey) toggleHomePower(cur)
+                        })
+                        if (homeCardHasSlider(cell, cst)) {
+                            out.add(Hit("homeCardSlider", L.x + dm(62f) + dm(105f), L.y + dm(144f), dm(120f), dm(32f)) { touchHomeCard() })
+                        } else if (isHomeClimate(cell, cst)) {
+                            val cy2 = L.y + dm(144f)
+                            out.add(Hit("homeCardMinus", L.x + dm(62f), cy2, dm(34f), dm(34f)) {
+                                val cur = homePickedCell()
+                                if (cur != null && cur.key == ckey) homeTempStep(cur, -1.0)
+                            })
+                            out.add(Hit("homeCardPlus", L.x + L.w - dm(62f), cy2, dm(34f), dm(34f)) {
+                                val cur = homePickedCell()
+                                if (cur != null && cur.key == ckey) homeTempStep(cur, 1.0)
+                            })
+                        }
+                    }
+                    // 卡片上方图标/名称：进完整控制
+                    out.add(Hit("homeCardDetail", cx, hcy - dm(126f), dm(172f), dm(66f)) { goDetail() })
+                } else if (homeCardTarget == 0) {
+                    // 收起态：点图标/名称进控制页，点状态胶囊重新弹出开关卡
+                    out.add(Hit("homeCardDetail", cx, hcy - dm(96f), dm(168f), dm(92f)) { goDetail() })
+                    out.add(Hit("homeCardPill", cx, hcy + dm(44f), dm(132f), dm(31f)) {
+                        val cur = homePickedCell()
+                        if (cur != null && cur.key == ckey) {
+                            val now2 = SystemClock.uptimeMillis()
+                            homeCardAutoHidden = false
+                            homeSettleAt = now2
+                            homeLastAct = now2
+                            invalidate()
+                        }
+                    })
+                }
+            }
         }
 
         // 选中态的呼吸/涟漪节拍（仅当前页对齐全屋且选中时运行）
         handler.removeCallbacks(homePulse)
         if (pick != null && page == 0 && pageIndex == 0 && offset == pageIndex.toFloat() &&
             animator == null && !standby) {
-            handler.postDelayed(homePulse, 60L)
+            handler.postDelayed(homePulse, if (homeCardBusy || homeKnobBusy) 16L else 60L)
         }
         stroke.strokeCap = Paint.Cap.ROUND
     }
@@ -4419,6 +5132,7 @@ class DialPagerView @JvmOverloads constructor(
     companion object {
         private const val HOLD_MS = 480L
         private const val CLOCK = 5
+        private const val HOME_CARD_AUTO_HIDE = 9000L
 
     }
 }

@@ -552,7 +552,7 @@
       ctx.fillText(`在线 · 共 ${N} 台`, CX, 498);
       ctx.font = `400 21px ${FONT}`;
       ctx.fillStyle = 'rgba(110,126,145,0.85)';
-      ctx.fillText('转一下圆环选设备', CX, 552);
+      ctx.fillText('旋转圆环选择设备', CX, 552);
       return;
     }
     const item = DEVICES[pick];
@@ -633,8 +633,6 @@
       ctx.fillText(stText, CX - sw / 2 + 35, 439);
       ctx.textAlign = 'center';
       ctx.font = `400 19px ${FONT}`;
-      ctx.fillStyle = 'rgba(130,150,172,0.95)';
-      ctx.fillText('点状态胶囊 · 弹出开关', CX, 502);
       ctx.restore();
     }
   }
@@ -648,7 +646,7 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(128,148,170,0.92)';
-    ctx.fillText('点上方名称 · 进完整控制', CX, L.y + L.h + 26);
+    ctx.fillText('轻触名称进入控制页', CX, L.y + L.h + 26);
     ctx.restore();
   }
 
