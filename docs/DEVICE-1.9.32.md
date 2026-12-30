@@ -1,0 +1,27 @@
+# Orbit 1.9.32（versionCode 66）真机验收单
+
+设备：MAGNEO C110001（圆屏 Android 5.1，800×800），序列号 `11B062483A`。
+安装包：`release-output/Orbit-1.9.32.apk`（本地离线 `assembleRelease`，覆盖安装）。
+
+## 问题
+
+装上 1.9.31 后正常约半小时，设备直接显示「令牌无效」；HA 日志 16:51:10 仅一条 `/api/websocket` invalid authentication。
+
+## 原因
+
+1.9.31 只按设备时钟比较 `tokenExpiresAt` 决定是否刷新；设备时钟与真实时间有偏差时 access_token 已实际过期但 App 以为未到期。WebSocket 带过期令牌连接收到 `auth_invalid` 直接置 `AUTH_FAILED`，REST 401 也直接置 `AUTH_FAILED`，均未尝试刷新。
+
+## 本版改动
+
+- 新增 `HassRepository.forceRefreshToken(stale)`：不看时钟，直接用 refresh_token 调 `/auth/token` 换新令牌并持久化（10 秒内不重复刷新）。
+- `openSocket` 收到 `auth_invalid`、`connectNow` / `refreshStates` 收到 401、`callService` 收到 401 时，先 `forceRefreshToken` 并重试一次；刷新或重试仍失败才置 `AUTH_FAILED`（「令牌无效」）。
+- `freshToken()`：`tokenExpiresAt > now + 1860` 视为异常（时钟偏差/外部写入），按过期先刷新。
+
+## 真机验证
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 覆盖安装 1.9.32/66 | 待补（设备 USB 与局域网均不可达） | — |
+| 启动恢复 13/16、不显示「令牌无效」 | 待补 | — |
+| 点麦克风进入聆听 | 待补 | — |
+| 未操作任何真实设备 | 遵守 | — |

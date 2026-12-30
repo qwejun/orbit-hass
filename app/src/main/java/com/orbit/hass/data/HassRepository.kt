@@ -213,7 +213,8 @@ class HassRepository(context: Context) {
     private suspend fun freshToken(): String = tokenMutex.withLock {
         val s = settings
         val now = System.currentTimeMillis() / 1000
-        val expiring = s.tokenExpiresAt > 0 && s.tokenExpiresAt <= now + 60
+        // expiresAt 正常应由设备时钟算出（有效期 1800 秒）；若比 now+1860 还远，说明写入时用了别的时钟（或设备时钟回拨），按过期处理先刷新
+        val expiring = s.tokenExpiresAt > 0 && (s.tokenExpiresAt <= now + 60 || s.tokenExpiresAt > now + 1860)
         if (s.refreshToken.isBlank() || (s.token.isNotBlank() && !expiring)) return s.token
         val r = HassClient.refreshToken(s.baseUrl, s.refreshToken, s.insecureTls)
         if (r.ok) {
@@ -233,6 +234,31 @@ class HassRepository(context: Context) {
             }
             s.token
         }
+    }
+
+    private var lastForceRefreshAt = 0L
+
+    /** 令牌被 HA 拒绝（401 / auth_invalid）时，不管设备时钟怎么判，立刻用 refresh_token 换新令牌。 */
+    private suspend fun forceRefreshToken(stale: String): Boolean = tokenMutex.withLock {
+        val s = settings
+        if (s.refreshToken.isBlank()) return@withLock false
+        if (s.token != stale && s.token.isNotBlank()) return@withLock true
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastForceRefreshAt < 10_000L) return@withLock false
+        lastForceRefreshAt = nowMs
+        val r = HassClient.refreshToken(s.baseUrl, s.refreshToken, s.insecureTls)
+        if (r.ok) {
+            if (settings === s) {
+                val next = s.copy(
+                    token = r.accessToken,
+                    refreshToken = r.refreshToken.ifBlank { s.refreshToken },
+                    tokenExpiresAt = r.expiresAt
+                )
+                settings = next
+                store.save(next)
+            }
+            true
+        } else false
     }
 
     private suspend fun buildClient(): HassClient? {
@@ -308,6 +334,15 @@ class HassRepository(context: Context) {
                 var active = c
                 var res = active.getStates()
                 if (epoch != generation.get()) return@launch
+                if (res.code == 401 && forceRefreshToken(active.token)) {
+                    val refreshed = buildClient()
+                    if (refreshed != null) {
+                        client = refreshed
+                        active = refreshed
+                        res = active.getStates()
+                    }
+                }
+                if (epoch != generation.get()) return@launch
                 if (res.code == 401) {
                     watchdog?.cancel()
                     watchdog = null
@@ -323,6 +358,15 @@ class HassRepository(context: Context) {
                     client = lenient
                     active = lenient
                     res = active.getStates()
+                    if (epoch != generation.get()) return@launch
+                    if (res.code == 401 && forceRefreshToken(active.token)) {
+                        val refreshed = buildClient()
+                        if (refreshed != null) {
+                            client = refreshed
+                            active = refreshed
+                            res = active.getStates()
+                        }
+                    }
                     if (epoch != generation.get()) return@launch
                     if (res.code == 401) {
                         watchdog?.cancel()
@@ -405,10 +449,16 @@ class HassRepository(context: Context) {
                         }
                         "auth_invalid" -> {
                             if (ws === webSocket) {
-                                _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
                                 ws = null
-                            }
-                            webSocket.cancel()
+                                webSocket.cancel()
+                                scope.launch {
+                                    if (forceRefreshToken(token) && running) {
+                                        connectNow()
+                                    } else if (running) {
+                                        _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                                    }
+                                }
+                            } else webSocket.cancel()
                         }
                         "event" -> when {
                             id == subscription -> handleEvent(obj)
@@ -534,14 +584,25 @@ class HassRepository(context: Context) {
             val before = _states.value
             val c = buildClient() ?: return@launch
             client = c
-            val res = c.getStates()
+            var res = c.getStates()
             if (socket !== ws) return@launch
             if (res.code == 401) {
-                _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
-                return@launch
+                if (!forceRefreshToken(c.token)) {
+                    _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                    return@launch
+                }
+                val c2 = buildClient() ?: return@launch
+                client = c2
+                res = c2.getStates()
+                if (socket !== ws) return@launch
+                if (res.code == 401) {
+                    _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                    return@launch
+                }
             }
-            if (res.ok && res.value != null) {
-                val fresh = res.value.associateBy { it.entityId }
+            val values = res.value
+            if (res.ok && values != null) {
+                val fresh = values.associateBy { it.entityId }
                 _states.update { live ->
                     if (socket !== ws) live else fresh.toMutableMap().apply {
                         // Preserve events (including deletions) received while REST was in flight.
@@ -586,9 +647,21 @@ class HassRepository(context: Context) {
             when {
                 !res.ok -> {
                     if (res.code == 401) {
-                        _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                        val c2 = if (forceRefreshToken(c.token)) buildClient() else null
+                        val retry = if (c2 != null) {
+                            client = c2
+                            c2.callService(domain, service, data)
+                        } else null
+                        if (session !== ws) return@launch
+                        if (retry != null && retry.ok) {
+                            if (_connection.value.kind != ConnKind.CONNECTED) refreshStates()
+                        } else {
+                            _connection.value = ConnState(ConnKind.AUTH_FAILED, "令牌无效")
+                            _events.tryEmit(retry?.error ?: "令牌无效")
+                        }
+                    } else {
+                        _events.tryEmit(res.error ?: "操作失败")
                     }
-                    _events.tryEmit(res.error ?: "操作失败")
                 }
                 _connection.value.kind != ConnKind.CONNECTED -> refreshStates()
             }
