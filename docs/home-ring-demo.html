@@ -299,34 +299,6 @@
         ctx.stroke();
       }
     }
-    // 顶部焦点弧：内外双弧 + 指向环内的三角，转盘时亮度随速度稍微加强
-    const glow = 0.78 + (spinT || 0) * 0.22;
-    ctx.save();
-    ctx.shadowColor = 'rgba(125,233,219,0.85)';
-    ctx.shadowBlur = 16;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(CX, HCY, R_IN - 10, rad(-90 - 8), rad(-90 + 8));
-    ctx.lineWidth = 4.4;
-    ctx.strokeStyle = `rgba(125,233,219,${glow})`;
-    ctx.stroke();
-    ctx.lineCap = 'butt';
-    ctx.beginPath();
-    ctx.arc(CX, HCY, R_IN - 3, rad(-90 - 9), rad(-90 + 9));
-    ctx.lineWidth = 1.8;
-    ctx.strokeStyle = 'rgba(125,233,219,0.30)';
-    ctx.stroke();
-    // 焦点三角：指向上方选中的圆点
-    ctx.beginPath();
-    ctx.moveTo(CX, HCY - R_IN + 4);
-    ctx.lineTo(CX - 7, HCY - R_IN + 18);
-    ctx.lineTo(CX + 7, HCY - R_IN + 18);
-    ctx.closePath();
-    ctx.fillStyle = `rgba(125,233,219,${glow})`;
-    ctx.fill();
-    ctx.restore();
-  }
-
   function dotRipples(x, y, r, alpha, now) {
     const phase = (now % 2200) / 2200;
     for (let k = 0; k < 2; k++) {

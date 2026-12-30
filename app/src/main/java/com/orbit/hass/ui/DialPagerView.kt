@@ -2721,35 +2721,6 @@ class DialPagerView @JvmOverloads constructor(
             }
         }
 
-        // 顶部焦点弧（外柔光 + 亮弧 + 内侧细弧）+ 指向顶部选中圆点的小三角
-        val glow = 0.78f + 0.22f * speed
-        val focusR = rIn - dm(10f)
-        stroke.strokeCap = Paint.Cap.ROUND
-        homeRect.set(cx - focusR, hcy - focusR, cx + focusR, hcy + focusR)
-        stroke.strokeWidth = dm(11f)
-        stroke.color = argb(0.14f * glow, C.ACCENT2)
-        canvas.drawArc(homeRect, -98f, 16f, false, stroke)
-        stroke.strokeWidth = dm(4.4f)
-        stroke.color = argb(0.95f * glow, C.ACCENT2)
-        canvas.drawArc(homeRect, -98f, 16f, false, stroke)
-        stroke.strokeWidth = dm(1.8f)
-        stroke.color = argb(0.30f, C.ACCENT2)
-        val innerR = rIn - dm(3f)
-        homeRect.set(cx - innerR, hcy - innerR, cx + innerR, hcy + innerR)
-        canvas.drawArc(homeRect, -99f, 18f, false, stroke)
-        stroke.strokeCap = Paint.Cap.BUTT
-        path.reset()
-        val tipY = hcy - rIn + dm(4f)
-        val baseY = hcy - rIn + dm(18f)
-        path.moveTo(cx, tipY)
-        path.lineTo(cx - dm(7f), baseY)
-        path.lineTo(cx + dm(7f), baseY)
-        path.close()
-        fill.style = Paint.Style.FILL
-        fill.shader = null
-        fill.color = argb(glow, C.ACCENT2)
-        canvas.drawPath(path, fill)
-
         // 2) 设备圆点：远小近大 + 离焦点越远越暗；选中项最后画、盖在最上层
         val chord = 2f * rMid * sin(Math.toRadians(step / 2.0)).toFloat()
         val baseDotR = min(dm(38f), (chord / 2f - dm(4f)).coerceAtLeast(dm(14f)))

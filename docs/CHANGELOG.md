@@ -1,8 +1,13 @@
 # 版本记录（Changelog）
 
-记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.33 开发版（versionCode 67）**。
+记录 Orbit 从初版到当前版本完成的功能与修复。当前版本 **1.9.34 开发版（versionCode 68）**。
 
 当前任务与验收证据见 [开发进度与交接](PROGRESS.md)。下文记录各版实现，历史状态以对应版本为准。
+
+## 1.9.34 开发版
+
+- 去掉全屋环顶部的一道青色焦点弧（外柔光 + 亮弧 + 内侧细弧）和朝上指向选中圆点的小三角，顶部不再有额外标记，只保留设备圆点本身；`docs/home-ring-demo.html`、`docs/home-quick-card-demo.html` 原型同步删除。
+- 本地离线编译通过，APK `release-output/Orbit-1.9.34.apk`，真机 1.9.34/68 验证通过（[39-home-no-focus-arc.png](screenshots/39-home-no-focus-arc.png)）。详见 [验收单](DEVICE-1.9.34.md)。
 
 ## 1.9.33 开发版
 
